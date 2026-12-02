@@ -1,16 +1,16 @@
 "use client";
 
-import React, { useState, useMemo, useEffect, useRef } from "react";
+import { isAdminRole, type UserAccount } from "@/types/user";
+import { getStoredUser } from "@/lib/session";
+import { useSubmitGuard } from "@/lib/useSubmitGuard";
+import React, { useState, useMemo, useEffect } from "react";
 import {
-  FileText,
   Boxes,
   Car,
   Plus,
   Search,
-  Wallet,
   ClipboardList,
   X,
-  TrendingUp,
   MoreVertical,
   CheckCircle2,
   Check,
@@ -23,8 +23,8 @@ import {
   Inbox,
   ChevronLeft,
   ChevronRight,
-  ChevronDown,
   RotateCcw,
+  XCircle,
 } from "lucide-react";
 import { AsetBarangItem } from "./AsetBarangView";
 import { AsetKendaraanItem } from "./AsetKendaraanView";
@@ -36,7 +36,12 @@ import {
   validasiPerencanaan,
   importPerencanaanBarang,
   importPerencanaanKendaraan,
+  fetchRuangan,
+  getApiErrorMessage,
 } from "@/services/api";
+import type { ApiRencana } from "@/types/api";
+import { extractList } from "@/lib/apiData";
+import { FilterSelect, FormSelect, INPUT_CLASS, type SelectOption } from "@/components/ui/Select";
 
 export interface RencanaBarangItem {
   id: string;
@@ -45,10 +50,12 @@ export interface RencanaBarangItem {
   estimasiHarga: number;
   jumlah: number;
   prioritas: "Urgent" | "Medium" | "Low";
-  status: "Disetujui" | "Menunggu Persetujuan";
+  status: RencanaStatus;
   kategori: string;
   ruanganAlokasi: string;
 }
+
+export type RencanaStatus = "Disetujui" | "Menunggu Persetujuan" | "Ditolak";
 
 export interface RencanaKendaraanItem {
   id: string;
@@ -57,234 +64,50 @@ export interface RencanaKendaraanItem {
   estimasiHarga: number;
   jumlah: number;
   prioritas: "Urgent" | "Medium" | "Low";
-  status: "Disetujui" | "Menunggu Persetujuan";
+  status: RencanaStatus;
   merkType: string;
   pabrik: string;
   kegunaanDinas: string;
 }
 
-const PRESET_RUANGAN = [
-  "Ruang Perencanaan dan Program",
-  "Koprasi Disnakertran",
-  "Ruang TU. Kepegawaian",
-  "Ruang Kepala Dinas",
-  "Ruang Sekretaris",
-  "Ruang Staf Kepala Dinas",
-  "Ruang Tunggu Tamu",
-  "Ruang Darma Wanita",
-  "Ruang Kasubag TU Umum",
-  "Ruang Kasubag Keuangan & Staf",
-  "Ruang Staf TU Umum",
-  "Lobi",
-  "Ruang Unit Layanan Disabilitas (ULD)",
-  "Mushola",
-  "Ruang Kasi Transmigrasi",
-  "Ruang Kabid Transmigrasi",
-  "Ruang Kerja Staf Transmigrasi",
-  "Ruang Kabid P4 TK",
-  "Ruang Kasi & Staf P4 TK",
-  "Nursery Room",
+type KondisiAset = "Baik" | "Rusak" | "Rusak Berat" | "Aset Non-Aktif";
+
+const KONDISI_OPTIONS: SelectOption<KondisiAset>[] = [
+  { label: "Baik", value: "Baik" },
+  { label: "Rusak", value: "Rusak" },
+  { label: "Rusak Berat", value: "Rusak Berat" },
 ];
+
+/** Identitas yang diisi untuk setiap unit saat rencana dimasukkan ke inventaris. */
+interface UnitBarang {
+  kodeBarang: string;
+  nomorRegister: string;
+}
+
+interface UnitKendaraan {
+  kodeAsetKendaraan: string;
+  register: string;
+  noPolisi: string;
+  noRangka: string;
+  noMesin: string;
+  noBpkb: string;
+}
+
+const emptyUnitBarang = (): UnitBarang => ({ kodeBarang: "", nomorRegister: "" });
+const emptyUnitKendaraan = (): UnitKendaraan => ({
+  kodeAsetKendaraan: "",
+  register: "",
+  noPolisi: "",
+  noRangka: "",
+  noMesin: "",
+  noBpkb: "",
+});
 
 const INITIAL_BARANG_PLANS: RencanaBarangItem[] = [];
 const INITIAL_KENDARAAN_PLANS: RencanaKendaraanItem[] = [];
 
-import { UserAccount } from "./LoginView";
 
-function FilterSelectDropdown({
-  value,
-  onChange,
-  options,
-  defaultLabel,
-  searchPlaceholder = "Cari...",
-  searchable = false,
-}: {
-  value: string;
-  onChange: (val: string) => void;
-  options: { label: string; value: string }[];
-  defaultLabel: string;
-  searchPlaceholder?: string;
-  searchable?: boolean;
-}) {
-  const [isOpen, setIsOpen] = useState(false);
-  const [search, setSearch] = useState("");
-  const containerRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  const selectedItem = options.find((opt) => opt.value.toLowerCase() === value.toLowerCase());
-  const displayLabel = selectedItem ? selectedItem.label : defaultLabel;
-  const filtered = options.filter((opt) =>
-    opt.label.toLowerCase().includes(search.toLowerCase())
-  );
-
-  return (
-    <div ref={containerRef} className="relative">
-      <button
-        type="button"
-        onClick={() => {
-          setIsOpen((prev) => !prev);
-          setSearch("");
-        }}
-        className="px-3.5 py-2 bg-white border border-slate-200 hover:border-slate-300 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 cursor-pointer transition-all shadow-2xs flex items-center gap-2 max-w-[200px]"
-      >
-        <span className="truncate">{displayLabel}</span>
-        <ChevronDown
-          className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-200 ${
-            isOpen ? "rotate-180" : ""
-          }`}
-        />
-      </button>
-
-      {isOpen && (
-        <div className="absolute right-0 sm:left-0 top-full mt-1 min-w-[170px] bg-white border border-slate-200 rounded-xl shadow-xl z-50 p-2 animate-in fade-in zoom-in-95 duration-100">
-          {searchable && (
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={searchPlaceholder}
-              autoFocus
-              className="w-full px-2.5 py-1.5 mb-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:bg-white focus:ring-1 focus:ring-blue-500"
-            />
-          )}
-          <div className="max-h-48 overflow-y-auto space-y-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                onChange("semua");
-                setIsOpen(false);
-              }}
-              className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center justify-between cursor-pointer ${
-                value === "semua" || !value
-                  ? "bg-blue-50 text-blue-700 font-bold"
-                  : "text-slate-700 hover:bg-slate-50"
-              }`}
-            >
-              <span>{defaultLabel}</span>
-              {(value === "semua" || !value) && (
-                <span className="text-blue-600 font-bold text-xs">✓</span>
-              )}
-            </button>
-            <div className="my-1 border-t border-slate-100" />
-            {filtered.length === 0 ? (
-              <div className="px-2.5 py-2 text-xs text-slate-400 text-center italic">
-                Tidak ditemukan
-              </div>
-            ) : (
-              filtered.map((opt) => {
-                const isSelected = opt.value.toLowerCase() === value.toLowerCase();
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => {
-                      onChange(opt.value);
-                      setIsOpen(false);
-                    }}
-                    className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center justify-between cursor-pointer ${
-                      isSelected
-                        ? "bg-blue-50 text-blue-700 font-bold"
-                        : "text-slate-700 hover:bg-slate-50"
-                    }`}
-                  >
-                    <span className="truncate">{opt.label}</span>
-                    {isSelected && (
-                      <span className="text-blue-600 font-bold text-xs">✓</span>
-                    )}
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function FormSelectDropdown<T extends string>({
-  value,
-  onChange,
-  options,
-}: {
-  value: T;
-  onChange: (val: T) => void;
-  options: { label: string; value: T }[];
-}) {
-  const [isOpen, setIsOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  const selectedOpt =
-    options.find((o) => o.value.toLowerCase() === (value || "").toLowerCase()) ||
-    options[0];
-
-  return (
-    <div ref={containerRef} className="relative w-full">
-      <button
-        type="button"
-        onClick={() => setIsOpen((prev) => !prev)}
-        className="w-full px-3 py-2 bg-white border border-slate-300 hover:border-slate-400 rounded-lg text-xs font-semibold text-slate-700 focus:outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer transition-all flex items-center justify-between shadow-2xs"
-      >
-        <span className="truncate">{selectedOpt ? selectedOpt.label : value}</span>
-        <ChevronDown
-          className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-200 ${
-            isOpen ? "rotate-180" : ""
-          }`}
-        />
-      </button>
-
-      {isOpen && (
-        <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl z-50 p-1.5 animate-in fade-in zoom-in-95 duration-100">
-          <div className="space-y-0.5">
-            {options.map((opt) => {
-              const isSelected =
-                opt.value.toLowerCase() === (value || "").toLowerCase();
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => {
-                    onChange(opt.value);
-                    setIsOpen(false);
-                  }}
-                  className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center justify-between cursor-pointer ${
-                    isSelected
-                      ? "bg-blue-50 text-blue-700 font-bold"
-                      : "text-slate-700 hover:bg-slate-50"
-                  }`}
-                >
-                  <span className="truncate">{opt.label}</span>
-                  {isSelected && (
-                    <span className="text-blue-600 font-bold text-xs">✓</span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
 
 const PRIORITAS_FORM_OPTIONS: { label: string; value: "Urgent" | "Medium" | "Low" }[] = [
   { label: "Urgent", value: "Urgent" },
@@ -292,7 +115,7 @@ const PRIORITAS_FORM_OPTIONS: { label: string; value: "Urgent" | "Medium" | "Low
   { label: "Low", value: "Low" },
 ];
 
-const STATUS_FORM_OPTIONS: { label: string; value: "Disetujui" | "Menunggu Persetujuan" }[] = [
+const STATUS_FORM_OPTIONS: { label: string; value: RencanaStatus }[] = [
   { label: "Menunggu Persetujuan", value: "Menunggu Persetujuan" },
   { label: "Disetujui", value: "Disetujui" },
 ];
@@ -308,19 +131,9 @@ export default function PerencanaanPembelianView({
   onImportBarangToInventory,
   onImportKendaraanToInventory,
 }: PerencanaanPembelianViewProps) {
-  // Check Admin role (from prop or session storage fallback)
-  const activeRole =
-    currentUser?.role ||
-    (typeof window !== "undefined"
-      ? (() => {
-          try {
-            return JSON.parse(sessionStorage.getItem("inventaris_current_user") || "{}")?.role;
-          } catch {
-            return undefined;
-          }
-        })()
-      : undefined);
-  const isAdmin = !currentUser || activeRole === "Admin" || activeRole === "Super Admin";
+  // Role dari props, fallback ke sesi tersimpan
+  const activeRole = currentUser?.role ?? getStoredUser()?.role;
+  const isAdmin = !currentUser || isAdminRole(activeRole);
 
   const [activeSubTab, setActiveSubTab] = useState<"barang" | "kendaraan">("barang");
   const [barangPlans, setBarangPlans] = useState<RencanaBarangItem[]>([]);
@@ -335,6 +148,7 @@ export default function PerencanaanPembelianView({
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<"success" | "error">("success");
 
   // FLOATING MENU & ACTION STATES
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
@@ -353,45 +167,63 @@ export default function PerencanaanPembelianView({
 
   // Complete data form states
   const [completeBarangForm, setCompleteBarangForm] = useState({
-    kodeBarang: "",
     namaBarang: "",
     ruangan: "",
-    qty: 1 as number | string,
-    nomorRegister: "",
     merkType: "",
-    ukuran: "Standard",
-    bahan: "Alumunium Alloy",
+    ukuran: "",
+    bahan: "",
     asal: "Pembelian APBD",
-    tahun: 2024 as number | string,
-    kondisi: "Baik" as "Baik" | "Rusak" | "Rusak Berat" | "Aset Tidak Terpakai",
+    tahun: new Date().getFullYear() as number | string,
+    kondisi: "Baik" as KondisiAset,
     hargaSatuan: 0 as number | string,
-    ket: "Hasil pengadaan yang divalidasi",
+    ket: "",
+    units: [] as UnitBarang[],
   });
 
   const [completeKendaraanForm, setCompleteKendaraanForm] = useState({
-    kodeAsetKendaraan: "",
     namaKendaraan: "",
-    tahun: 2024 as number | string,
-    register: "",
     merkType: "",
-    noPolisi: "",
-    noMesin: "",
-    noBpkb: "",
     pabrik: "",
-    noRangka: "",
-    asalUsul: "Pembelian APBD 2024",
-    kondisi: "Baik" as "Baik" | "Rusak" | "Rusak Berat" | "Aset Tidak Terpakai",
-    jumlah: 1 as number | string,
+    tahun: new Date().getFullYear() as number | string,
+    asal: "Pembelian APBD",
+    kondisi: "Baik" as KondisiAset,
     nilai: 0 as number | string,
-    ket: "Hasil pengadaan armada divalidasi",
+    ket: "",
+    units: [] as UnitKendaraan[],
   });
+
+  const updateBarangUnit = (index: number, patch: Partial<UnitBarang>) =>
+    setCompleteBarangForm((f) => ({ ...f, units: f.units.map((u, i) => (i === index ? { ...u, ...patch } : u)) }));
+  const updateKendaraanUnit = (index: number, patch: Partial<UnitKendaraan>) =>
+    setCompleteKendaraanForm((f) => ({ ...f, units: f.units.map((u, i) => (i === index ? { ...u, ...patch } : u)) }));
+
+  // Daftar ruangan untuk dropdown Alokasi / Lokasi Ruangan
+  const [ruanganList, setRuanganList] = useState<{ id_ruangan: string; nama_ruangan: string }[]>([]);
+  // Dimuat ulang bersama data rencana, agar ruangan baru yang diketik ikut muncul
+  const loadRuangan = () =>
+    fetchRuangan()
+      .then((res) => setRuanganList(extractList(res)))
+      .catch(() => undefined);
+  const ruanganOptions: SelectOption[] = useMemo(
+    () => ruanganList.map((r) => ({ label: r.nama_ruangan, value: r.nama_ruangan })),
+    [ruanganList]
+  );
+  /** Data lama menyimpan kode ruangan (mis. RNG-001): tampilkan nama ruangannya. */
+  const namaRuangan = (value?: string) =>
+    ruanganList.find((r) => r.id_ruangan === value)?.nama_ruangan ?? value ?? "";
+
+  // Daftar rencana yang ditolak (ditampilkan lewat tombol "Rencana Ditolak")
+  const [isRejectedModalOpen, setIsRejectedModalOpen] = useState<boolean>(false);
 
   // Validation confirmation state
   const [validatingItem, setValidatingItem] = useState<{
     id: string;
     nama: string;
     harga: number;
+    hargaSatuan: number;
     jumlah: number;
+    /** Jumlah unit yang disetujui; sisanya ditolak */
+    jumlahDisetujui: number | string;
     prioritas: string;
   } | null>(null);
 
@@ -401,7 +233,7 @@ export default function PerencanaanPembelianView({
     estimasiHarga: "" as number | string,
     jumlah: 1 as number | string,
     prioritas: "Medium" as "Urgent" | "Medium" | "Low",
-    status: "Menunggu Persetujuan" as "Disetujui" | "Menunggu Persetujuan",
+    status: "Menunggu Persetujuan" as RencanaStatus,
     kategori: "",
     ruanganAlokasi: "",
   });
@@ -412,7 +244,7 @@ export default function PerencanaanPembelianView({
     estimasiHarga: "" as number | string,
     jumlah: 1 as number | string,
     prioritas: "Medium" as "Urgent" | "Medium" | "Low",
-    status: "Menunggu Persetujuan" as "Disetujui" | "Menunggu Persetujuan",
+    status: "Menunggu Persetujuan" as RencanaStatus,
     merkType: "",
     pabrik: "",
     kegunaanDinas: "",
@@ -445,38 +277,39 @@ export default function PerencanaanPembelianView({
 
   const loadDataFromApi = async () => {
     setIsLoading(true);
+    loadRuangan();
     try {
 
       const res = await fetchPerencanaan({ search: searchQuery });
 
       if (res && res.success && res.data) {
         if (Array.isArray(res.data.barang)) {
-          const mappedBarang: RencanaBarangItem[] = res.data.barang.map((b: any) => ({
+          const mappedBarang: RencanaBarangItem[] = res.data.barang.map((b: ApiRencana) => ({
             id: b.id_rencana,
             jenis: "Barang",
             namaBarang: b.nama_barang,
             estimasiHarga: Number(b.estimasi_harga) || 0,
             jumlah: Number(b.jumlah) || 1,
             prioritas: b.prioritas as "Urgent" | "Medium" | "Low",
-            status: (b.status === "Draft" ? "Menunggu Persetujuan" : b.status) as "Disetujui" | "Menunggu Persetujuan",
-            kategori: b.kategori || "Infrastruktur IT",
-            ruanganAlokasi: b.ruangan_alokasi || "RUANG STAF UTAMA",
+            status: (b.status === "Draft" ? "Menunggu Persetujuan" : b.status) as RencanaStatus,
+            kategori: b.kategori || "",
+            ruanganAlokasi: b.ruangan_alokasi || "",
           }));
           setBarangPlans(mappedBarang);
         }
 
         if (Array.isArray(res.data.kendaraan)) {
-          const mappedKendaraan: RencanaKendaraanItem[] = res.data.kendaraan.map((k: any) => ({
+          const mappedKendaraan: RencanaKendaraanItem[] = res.data.kendaraan.map((k: ApiRencana) => ({
             id: k.id_rencana,
             jenis: "Kendaraan",
             namaKendaraan: k.nama_kendaraan || k.nama_barang,
             estimasiHarga: Number(k.estimasi_harga) || 0,
             jumlah: Number(k.jumlah) || 1,
             prioritas: k.prioritas as "Urgent" | "Medium" | "Low",
-            status: (k.status === "Draft" ? "Menunggu Persetujuan" : k.status) as "Disetujui" | "Menunggu Persetujuan",
-            merkType: k.merk_type || "Toyota / SUV",
-            pabrik: k.pabrik || "PT Toyota Astra Motor",
-            kegunaanDinas: k.kegunaan_dinas || "Mobilitas dinas",
+            status: (k.status === "Draft" ? "Menunggu Persetujuan" : k.status) as RencanaStatus,
+            merkType: k.merk_type || "",
+            pabrik: k.pabrik || "",
+            kegunaanDinas: k.kegunaan_dinas || "",
           }));
           setKendaraanPlans(mappedKendaraan);
         }
@@ -505,7 +338,8 @@ export default function PerencanaanPembelianView({
     return "Rp " + val.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
   };
 
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, tone: "success" | "error" = "success") => {
+    setToastTone(tone);
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3000);
   };
@@ -519,6 +353,19 @@ export default function PerencanaanPembelianView({
     () => kendaraanPlans.filter((p) => p.status === "Disetujui"),
     [kendaraanPlans]
   );
+  const rejectedPlans = useMemo(
+    () => [
+      ...barangPlans
+        .filter((p) => p.status === "Ditolak")
+        .map((p) => ({ ...p, nama: p.namaBarang, keterangan: [p.kategori, namaRuangan(p.ruanganAlokasi)].filter(Boolean).join(" • ") })),
+      ...kendaraanPlans
+        .filter((p) => p.status === "Ditolak")
+        .map((p) => ({ ...p, nama: p.namaKendaraan, keterangan: [p.merkType, p.pabrik].filter(Boolean).join(" • ") })),
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [barangPlans, kendaraanPlans, ruanganList]
+  );
+
   const totalValidatedQueueCount =
     validatedBarangQueue.length + validatedKendaraanQueue.length;
 
@@ -527,43 +374,25 @@ export default function PerencanaanPembelianView({
     if (selectedStatus === "disetujui") {
       return barangPlans.filter((p) => p.status === "Disetujui");
     }
-    return barangPlans.filter((p) => p.status !== "Disetujui");
+    if (selectedStatus === "ditolak") {
+      return barangPlans.filter((p) => p.status === "Ditolak");
+    }
+    // Rencana ditolak dilihat lewat tombol "Rencana Ditolak"
+    return barangPlans.filter((p) => p.status === "Menunggu Persetujuan");
   }, [barangPlans, selectedStatus]);
 
   const activeKendaraanPlanningList = useMemo(() => {
     if (selectedStatus === "disetujui") {
       return kendaraanPlans.filter((p) => p.status === "Disetujui");
     }
-    return kendaraanPlans.filter((p) => p.status !== "Disetujui");
+    if (selectedStatus === "ditolak") {
+      return kendaraanPlans.filter((p) => p.status === "Ditolak");
+    }
+    // Rencana ditolak dilihat lewat tombol "Rencana Ditolak"
+    return kendaraanPlans.filter((p) => p.status === "Menunggu Persetujuan");
   }, [kendaraanPlans, selectedStatus]);
 
   // Metrics calculation
-  const metricsBarang = useMemo(() => {
-    const totalAnggaran = barangPlans.reduce(
-      (acc, curr) => acc + curr.estimasiHarga * curr.jumlah,
-      0
-    );
-    const totalItem = barangPlans.reduce((acc, curr) => acc + curr.jumlah, 0);
-
-    let disetujui = barangPlans.filter((p) => p.status === "Disetujui").length;
-    let menunggu = barangPlans.filter((p) => p.status === "Menunggu Persetujuan").length;
-
-    return { totalAnggaran, totalItem, disetujui, menunggu };
-  }, [barangPlans]);
-
-  const metricsKendaraan = useMemo(() => {
-    const totalAnggaran = kendaraanPlans.reduce(
-      (acc, curr) => acc + curr.estimasiHarga * curr.jumlah,
-      0
-    );
-    const totalItem = kendaraanPlans.reduce((acc, curr) => acc + curr.jumlah, 0);
-
-    let disetujui = kendaraanPlans.filter((p) => p.status === "Disetujui").length;
-    let menunggu = kendaraanPlans.filter((p) => p.status === "Menunggu Persetujuan").length;
-
-    return { totalAnggaran, totalItem, disetujui, menunggu };
-  }, [kendaraanPlans]);
-
   // Filtered list for active planning table
   const filteredBarangPlans = useMemo(() => {
     return activeBarangPlanningList.filter((p) => {
@@ -622,41 +451,25 @@ export default function PerencanaanPembelianView({
   const handleValidateItem = async () => {
     if (!validatingItem) return;
 
-    try {
-      await validasiPerencanaan(validatingItem.id, "Disetujui");
+    const disetujui = Number(validatingItem.jumlahDisetujui);
+    if (!Number.isInteger(disetujui) || disetujui < 1 || disetujui > validatingItem.jumlah) {
+      showToast(`Jumlah disetujui harus antara 1 dan ${validatingItem.jumlah} unit.`, "error");
+      return;
+    }
+    const ditolak = validatingItem.jumlah - disetujui;
 
-      if (activeSubTab === "barang") {
-        setBarangPlans((prev) =>
-          prev.map((item) =>
-            item.id === validatingItem.id ? { ...item, status: "Disetujui" } : item
-          )
-        );
-      } else {
-        setKendaraanPlans((prev) =>
-          prev.map((item) =>
-            item.id === validatingItem.id ? { ...item, status: "Disetujui" } : item
-          )
-        );
-      }
-      showToast(`Rencana "${validatingItem.nama}" divalidasi!`);
+    try {
+      await validasiPerencanaan(validatingItem.id, "Disetujui", disetujui);
+      showToast(
+        ditolak > 0
+          ? `Rencana "${validatingItem.nama}": ${disetujui} unit disetujui, ${ditolak} unit ditolak.`
+          : `Rencana "${validatingItem.nama}" divalidasi!`
+      );
       setValidatingItem(null);
+      // Muat ulang dari server: baris bisa terpecah (disetujui + ditolak)
       loadDataFromApi();
     } catch (err) {
-      console.warn("API validate error, using fallback", err);
-      if (activeSubTab === "barang") {
-        setBarangPlans((prev) =>
-          prev.map((item) =>
-            item.id === validatingItem.id ? { ...item, status: "Disetujui" } : item
-          )
-        );
-      } else {
-        setKendaraanPlans((prev) =>
-          prev.map((item) =>
-            item.id === validatingItem.id ? { ...item, status: "Disetujui" } : item
-          )
-        );
-      }
-      showToast(`Rencana "${validatingItem.nama}" divalidasi!`);
+      showToast(getApiErrorMessage(err, "Gagal memvalidasi rencana."), "error");
       setValidatingItem(null);
     }
   };
@@ -670,7 +483,8 @@ export default function PerencanaanPembelianView({
     try {
       await validasiPerencanaan(id, "Menunggu Persetujuan");
     } catch (err) {
-      console.warn("API revert validation error, using fallback", err);
+      showToast(getApiErrorMessage(err, "Gagal mengembalikan status rencana."), "error");
+      return;
     }
 
     if (jenis === "Barang") {
@@ -690,175 +504,164 @@ export default function PerencanaanPembelianView({
     loadDataFromApi();
   };
 
-  // Open complete data modal for Barang plan
+  // Buka form Lengkapi Data: satu isian per unit yang disetujui
   const handleStartCompleteBarang = (item: RencanaBarangItem) => {
     setCompletingBarangPlan(item);
     setCompleteBarangForm({
-      kodeBarang: `BRG-00${Math.floor(Math.random() * 80 + 10)}`,
       namaBarang: item.namaBarang,
-      ruangan: item.ruanganAlokasi || "Ruang Perencanaan dan Program",
-      qty: item.jumlah,
-      nomorRegister: `REG-2024-00${Math.floor(Math.random() * 90 + 10)}`,
-      merkType: item.kategori || "Infrastruktur IT",
-      ukuran: "Standard",
-      bahan: "Alumunium Alloy",
+      ruangan: namaRuangan(item.ruanganAlokasi),
+      merkType: "",
+      ukuran: "",
+      bahan: "",
       asal: "Pembelian APBD",
-      tahun: 2024,
+      tahun: new Date().getFullYear(),
       kondisi: "Baik",
       hargaSatuan: item.estimasiHarga,
-      ket: `Hasil pengadaan perencanaan divalidasi`,
+      ket: "",
+      units: Array.from({ length: Math.max(1, item.jumlah) }, emptyUnitBarang),
     });
   };
 
-  // Open complete data modal for Kendaraan plan
   const handleStartCompleteKendaraan = (item: RencanaKendaraanItem) => {
     setCompletingKendaraanPlan(item);
     setCompleteKendaraanForm({
-      kodeAsetKendaraan: `KND-00${Math.floor(Math.random() * 80 + 10)}`,
       namaKendaraan: item.namaKendaraan,
-      tahun: 2024,
-      register: `REG-KND-2024-0${Math.floor(Math.random() * 9 + 1)}`,
-      merkType: item.merkType || "Toyota / SUV",
-      noPolisi: `B ${Math.floor(Math.random() * 8999 + 1000)} SKR`,
-      noMesin: `ENG-${Math.floor(Math.random() * 899999 + 100000)}`,
-      noBpkb: `BPKB-2024-00${Math.floor(Math.random() * 90 + 10)}`,
-      pabrik: item.pabrik || "PT Toyota Astra Motor",
-      noRangka: `MHFK${Math.floor(Math.random() * 89999999 + 10000000)}`,
-      asalUsul: "Pembelian APBD 2024",
+      merkType: item.merkType,
+      pabrik: item.pabrik,
+      tahun: new Date().getFullYear(),
+      asal: "Pembelian APBD",
       kondisi: "Baik",
-      jumlah: item.jumlah,
       nilai: item.estimasiHarga,
-      ket: item.kegunaanDinas || "Operasional dinas",
+      ket: item.kegunaanDinas,
+      units: Array.from({ length: Math.max(1, item.jumlah) }, emptyUnitKendaraan),
     });
   };
 
-  // Submit complete data and import Barang into active inventory
-  const handleFinalImportBarang = async (e: React.FormEvent) => {
+  // Simpan Lengkapi Data: setiap unit menjadi satu baris aset
+  // Cegah klik/submit ganda yang bisa membuat data dobel
+  const guardSubmit = useSubmitGuard();
+
+  const handleFinalImportBarang = guardSubmit(async (e: React.FormEvent) => {
     e.preventDefault();
     if (!completingBarangPlan) return;
 
-    const payload = {
-      kode_barang: completeBarangForm.kodeBarang,
-      nama_barang: completeBarangForm.namaBarang,
-      nomor_register: completeBarangForm.nomorRegister,
-      merk_type: completeBarangForm.merkType,
-      ruangan: completeBarangForm.ruangan || "Ruang Perencanaan dan Program",
-      id_ruangan: "RNG-008",
-      tahun: Number(completeBarangForm.tahun) || 2024,
-      ukuran: completeBarangForm.ukuran,
-      bahan: completeBarangForm.bahan || "Standard",
-      asal: completeBarangForm.asal || "Pembelian APBD",
-      kondisi: completeBarangForm.kondisi,
-      jumlah: Number(completeBarangForm.qty) || 1,
-      nilai: Number(completeBarangForm.hargaSatuan) || 0,
-      ket: completeBarangForm.ket,
-    };
+    const f = completeBarangForm;
+    const tahun = Number(f.tahun) || new Date().getFullYear();
+    const nilai = Number(f.hargaSatuan) || 0;
 
     try {
-      await importPerencanaanBarang(completingBarangPlan.id, payload);
+      await importPerencanaanBarang(completingBarangPlan.id, {
+        nama_barang: f.namaBarang,
+        merk_type: f.merkType || "-",
+        ruangan: f.ruangan || "-",
+        tahun,
+        ukuran: f.ukuran || "-",
+        bahan: f.bahan || "-",
+        asal: f.asal || "-",
+        kondisi: f.kondisi,
+        nilai,
+        ket: f.ket,
+        units: f.units.map((u) => ({ kode_barang: u.kodeBarang.trim(), nomor_register: u.nomorRegister.trim() })),
+      });
     } catch (err) {
-      console.warn("API import barang error, using fallback", err);
+      showToast(getApiErrorMessage(err, "Gagal memasukkan barang ke Data Inventaris."), "error");
+      return;
     }
 
-    const newInventoryItem: AsetBarangItem = {
-      id: completeBarangForm.kodeBarang,
-      kodeBarang: completeBarangForm.kodeBarang,
-      namaBarang: completeBarangForm.namaBarang,
-      ruangan: completeBarangForm.ruangan,
-      jumlah: Number(completeBarangForm.qty) || 1,
-      nomorRegister: completeBarangForm.nomorRegister,
-      merkType: completeBarangForm.merkType,
-      ukuran: completeBarangForm.ukuran,
-      bahan: completeBarangForm.bahan || "Standard",
-      asal: completeBarangForm.asal || "Pembelian APBD",
-      tahun: Number(completeBarangForm.tahun) || 2024,
-      kondisi: completeBarangForm.kondisi,
-      nilai: Number(completeBarangForm.hargaSatuan) || 0,
-      ket: completeBarangForm.ket,
-    };
-
-    if (onImportBarangToInventory) {
-      onImportBarangToInventory(newInventoryItem);
-    }
+    f.units.forEach((u) =>
+      onImportBarangToInventory?.({
+        id: u.kodeBarang.trim(),
+        kodeBarang: u.kodeBarang.trim(),
+        namaBarang: f.namaBarang,
+        nomorRegister: u.nomorRegister.trim() || "-",
+        merkType: f.merkType || "-",
+        ruangan: f.ruangan || "-",
+        tahun,
+        ukuran: f.ukuran || "-",
+        bahan: f.bahan || "-",
+        asal: f.asal || "-",
+        kondisi: f.kondisi,
+        jumlah: 1,
+        nilai,
+        ket: f.ket,
+      })
+    );
 
     setBarangPlans((prev) => prev.filter((p) => p.id !== completingBarangPlan.id));
     setCompletingBarangPlan(null);
     setIsValidatedQueueModalOpen(false);
-    showToast(
-      `🎉 Barang "${newInventoryItem.namaBarang}" (${newInventoryItem.jumlah} Unit) resmi dimasukkan ke Data Inventaris!`
-    );
+    showToast(`${f.units.length} unit "${f.namaBarang}" berhasil dimasukkan ke Data Inventaris.`);
     loadDataFromApi();
-  };
+  });
 
-  // Submit complete data and import Kendaraan into active inventory
-  const handleFinalImportKendaraan = async (e: React.FormEvent) => {
+  const handleFinalImportKendaraan = guardSubmit(async (e: React.FormEvent) => {
     e.preventDefault();
     if (!completingKendaraanPlan) return;
 
-    const payload = {
-      kode_aset_kendaraan: completeKendaraanForm.kodeAsetKendaraan,
-      nama_kendaraan: completeKendaraanForm.namaKendaraan,
-      tahun: Number(completeKendaraanForm.tahun) || 2024,
-      register: completeKendaraanForm.register,
-      merk_type: completeKendaraanForm.merkType,
-      no_polisi: completeKendaraanForm.noPolisi,
-      no_mesin: completeKendaraanForm.noMesin,
-      no_bpkb: completeKendaraanForm.noBpkb,
-      pabrik: completeKendaraanForm.pabrik,
-      no_rangka: completeKendaraanForm.noRangka,
-      bahan: "Baja Monocoque",
-      ukuran: "2000 cc",
-      asal: completeKendaraanForm.asalUsul || "Pembelian APBD",
-      kondisi: completeKendaraanForm.kondisi,
-      jumlah: Number(completeKendaraanForm.jumlah) || 1,
-      nilai: Number(completeKendaraanForm.nilai) || 0,
-      ket: completeKendaraanForm.ket,
-    };
+    const f = completeKendaraanForm;
+    const tahun = Number(f.tahun) || new Date().getFullYear();
+    const nilai = Number(f.nilai) || 0;
 
     try {
-      await importPerencanaanKendaraan(completingKendaraanPlan.id, payload);
+      await importPerencanaanKendaraan(completingKendaraanPlan.id, {
+        nama_kendaraan: f.namaKendaraan,
+        merk_type: f.merkType || "-",
+        pabrik: f.pabrik || "-",
+        tahun,
+        bahan: "-",
+        ukuran: "-",
+        asal: f.asal || "-",
+        kondisi: f.kondisi,
+        nilai,
+        ket: f.ket,
+        units: f.units.map((u) => ({
+          kode_aset_kendaraan: u.kodeAsetKendaraan.trim(),
+          no_polisi: u.noPolisi.trim(),
+          register: u.register.trim(),
+          no_rangka: u.noRangka.trim(),
+          no_mesin: u.noMesin.trim(),
+          no_bpkb: u.noBpkb.trim(),
+        })),
+      });
     } catch (err) {
-      console.warn("API import kendaraan error, using fallback", err);
+      showToast(getApiErrorMessage(err, "Gagal memasukkan kendaraan ke Data Inventaris."), "error");
+      return;
     }
 
-    const newInventoryItem: AsetKendaraanItem = {
-      id: completeKendaraanForm.kodeAsetKendaraan,
-      kodeAsetKendaraan: completeKendaraanForm.kodeAsetKendaraan,
-      namaKendaraan: completeKendaraanForm.namaKendaraan,
-      tahun: Number(completeKendaraanForm.tahun) || 2024,
-      register: completeKendaraanForm.register,
-      merkType: completeKendaraanForm.merkType,
-      noPolisi: completeKendaraanForm.noPolisi,
-      noMesin: completeKendaraanForm.noMesin,
-      noBpkb: completeKendaraanForm.noBpkb,
-      pabrik: completeKendaraanForm.pabrik,
-      noRangka: completeKendaraanForm.noRangka,
-      bahan: "Baja Monocoque",
-      ukuran: "2000 cc",
-      asal: completeKendaraanForm.asalUsul || "Pembelian APBD",
-      kondisi: completeKendaraanForm.kondisi,
-      jumlah: Number(completeKendaraanForm.jumlah) || 1,
-      nilai: Number(completeKendaraanForm.nilai) || 0,
-      ket: completeKendaraanForm.ket,
-    };
-
-    if (onImportKendaraanToInventory) {
-      onImportKendaraanToInventory(newInventoryItem);
-    }
+    f.units.forEach((u) =>
+      onImportKendaraanToInventory?.({
+        id: u.kodeAsetKendaraan.trim(),
+        kodeAsetKendaraan: u.kodeAsetKendaraan.trim(),
+        namaKendaraan: f.namaKendaraan,
+        tahun,
+        register: u.register.trim() || "-",
+        merkType: f.merkType || "-",
+        noPolisi: u.noPolisi.trim(),
+        noMesin: u.noMesin.trim() || "-",
+        noBpkb: u.noBpkb.trim() || "-",
+        pabrik: f.pabrik || "-",
+        noRangka: u.noRangka.trim() || "-",
+        bahan: "-",
+        ukuran: "-",
+        asal: f.asal || "-",
+        kondisi: f.kondisi,
+        jumlah: 1,
+        nilai,
+        ket: f.ket,
+      })
+    );
 
     setKendaraanPlans((prev) => prev.filter((p) => p.id !== completingKendaraanPlan.id));
     setCompletingKendaraanPlan(null);
     setIsValidatedQueueModalOpen(false);
-    showToast(
-      `🎉 Armada Kendaraan "${newInventoryItem.namaKendaraan}" (${newInventoryItem.noPolisi}) resmi dimasukkan ke Data Inventaris!`
-    );
+    showToast(`${f.units.length} unit "${f.namaKendaraan}" berhasil dimasukkan ke Data Inventaris.`);
     loadDataFromApi();
-  };
+  });
 
   // Handle Delete Confirmation
   const handleConfirmDelete = async () => {
     if (!isAdmin) {
-      showToast("Hanya Admin yang memiliki hak akses untuk menghapus rencana pengadaan.");
+      showToast("Hanya Admin yang memiliki hak akses untuk menghapus rencana pengadaan.", "error");
       setDeletingItem(null);
       return;
     }
@@ -867,7 +670,9 @@ export default function PerencanaanPembelianView({
     try {
       await deletePerencanaan(deletingItem.id);
     } catch (err) {
-      console.warn("API delete error", err);
+      showToast(getApiErrorMessage(err, "Gagal menghapus rencana."), "error");
+      setDeletingItem(null);
+      return;
     }
 
     if (deletingItem.jenis === "Barang") {
@@ -882,7 +687,7 @@ export default function PerencanaanPembelianView({
   };
 
   // Save Edited Barang Item
-  const handleSaveEditBarang = async (e: React.FormEvent) => {
+  const handleSaveEditBarang = guardSubmit(async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingBarangItem) return;
 
@@ -907,9 +712,11 @@ export default function PerencanaanPembelianView({
         prioritas: sanitizedItem.prioritas,
         status: sanitizedItem.status,
         kategori: sanitizedItem.kategori,
+        ruangan_alokasi: sanitizedItem.ruanganAlokasi,
       });
     } catch (err) {
-      console.warn("API update error", err);
+      showToast(getApiErrorMessage(err, "Gagal memperbarui rencana."), "error");
+      return;
     }
 
     setBarangPlans((prev) =>
@@ -918,10 +725,10 @@ export default function PerencanaanPembelianView({
     showToast(`Rencana barang "${sanitizedItem.namaBarang}" berhasil diperbarui!`);
     setEditingBarangItem(null);
     loadDataFromApi();
-  };
+  });
 
   // Save Edited Kendaraan Item
-  const handleSaveEditKendaraan = async (e: React.FormEvent) => {
+  const handleSaveEditKendaraan = guardSubmit(async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingKendaraanItem) return;
 
@@ -951,7 +758,8 @@ export default function PerencanaanPembelianView({
         kegunaan_dinas: sanitizedItem.kegunaanDinas,
       });
     } catch (err) {
-      console.warn("API update error", err);
+      showToast(getApiErrorMessage(err, "Gagal memperbarui rencana."), "error");
+      return;
     }
 
     setKendaraanPlans((prev) =>
@@ -960,7 +768,7 @@ export default function PerencanaanPembelianView({
     showToast(`Rencana kendaraan "${sanitizedItem.namaKendaraan}" berhasil diperbarui!`);
     setEditingKendaraanItem(null);
     loadDataFromApi();
-  };
+  });
 
   // Add Plan Handlers
   const handleAddPlan = async (e: React.FormEvent) => {
@@ -977,8 +785,8 @@ export default function PerencanaanPembelianView({
           jumlah: Number(newBarangPlan.jumlah) || 1,
           prioritas: newBarangPlan.prioritas,
           status: newBarangPlan.status,
-          kategori: newBarangPlan.kategori || "Infrastruktur IT",
-          id_ruangan: "RNG-001",
+          kategori: newBarangPlan.kategori,
+          ruangan_alokasi: newBarangPlan.ruanganAlokasi,
         };
 
         await createPerencanaan(payload);
@@ -1028,14 +836,21 @@ export default function PerencanaanPembelianView({
     }
   };
 
-  const activeMetrics = activeSubTab === "barang" ? metricsBarang : metricsKendaraan;
-
   return (
     <div className="space-y-6 relative">
       {/* TOAST NOTIFICATION */}
       {toastMessage && (
-        <div className="fixed top-5 right-5 z-50 bg-emerald-700 text-white px-4 py-3 rounded-xl shadow-lg flex items-center gap-2.5 text-xs font-semibold animate-in fade-in slide-in-from-top-4 duration-200">
-          <CheckCircle2 className="w-5 h-5 text-emerald-200" />
+        <div
+          role={toastTone === "error" ? "alert" : "status"}
+          className={`fixed top-5 right-5 z-[60] max-w-sm text-white px-4 py-3 rounded-xl shadow-lg flex items-center gap-2.5 text-xs font-semibold animate-in fade-in slide-in-from-top-4 duration-200 ${
+            toastTone === "error" ? "bg-rose-600" : "bg-emerald-700"
+          }`}
+        >
+          {toastTone === "error" ? (
+            <AlertTriangle className="w-5 h-5 text-rose-100 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-5 h-5 text-emerald-200 shrink-0" />
+          )}
           <span>{toastMessage}</span>
         </div>
       )}
@@ -1110,6 +925,19 @@ export default function PerencanaanPembelianView({
         </div>
 
         <div className="flex items-center gap-2.5 self-end sm:self-auto">
+          <button
+            onClick={() => setIsRejectedModalOpen(true)}
+            className="px-3.5 py-2 rounded-xl border border-rose-200 bg-rose-50/70 hover:bg-rose-100/80 text-rose-700 text-xs font-bold flex items-center gap-2 shadow-2xs transition-colors cursor-pointer"
+          >
+            <XCircle className="w-4 h-4 text-rose-600" />
+            <span>Rencana Ditolak</span>
+            {rejectedPlans.length > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold">
+                {rejectedPlans.length}
+              </span>
+            )}
+          </button>
+
           {/* Antrean Tervalidasi Badge Button di samping Tambah Rencana */}
           <button
             onClick={() => setIsValidatedQueueModalOpen(true)}
@@ -1154,10 +982,10 @@ export default function PerencanaanPembelianView({
             </div>
             <div>
               <h4 className="font-bold text-emerald-950 text-xs sm:text-sm">
-                Terdapat {totalValidatedQueueCount} Pengadaan Tervalidasi yang Siap Dimasukkan ke Data Inventaris!
+                {totalValidatedQueueCount} pengadaan telah disetujui dan siap dimasukkan ke Data Inventaris
               </h4>
               <p className="text-[11px] text-emerald-700 font-medium">
-                Klik tombol di samping untuk melengkapi nomor register / plat polisi agar otomatis tercatat di Data Inventaris.
+                Lengkapi nomor register atau nomor polisi agar aset tercatat di Data Inventaris.
               </p>
             </div>
           </div>
@@ -1195,7 +1023,7 @@ export default function PerencanaanPembelianView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <FilterSelectDropdown
+              <FilterSelect
                 value={selectedPrioritas}
                 onChange={(val) => {
                   setSelectedPrioritas(val);
@@ -1210,7 +1038,7 @@ export default function PerencanaanPembelianView({
                 ]}
               />
 
-              <FilterSelectDropdown
+              <FilterSelect
                 value={selectedStatus}
                 onChange={(val) => {
                   setSelectedStatus(val);
@@ -1220,6 +1048,7 @@ export default function PerencanaanPembelianView({
                 options={[
                   { label: "Menunggu Persetujuan", value: "menunggu persetujuan" },
                   { label: "Disetujui", value: "disetujui" },
+                  { label: "Ditolak", value: "ditolak" },
                 ]}
               />
             </div>
@@ -1289,7 +1118,7 @@ export default function PerencanaanPembelianView({
                       <td className="py-3 px-3.5 border-r border-slate-200 font-bold text-slate-900 text-xs text-center">
                         {item.namaBarang}
                         <span className="block text-[10px] font-normal text-slate-500">
-                          {item.kategori} • Alokasi: {item.ruanganAlokasi}
+                          {item.kategori} • Alokasi: {namaRuangan(item.ruanganAlokasi) || "-"}
                         </span>
                       </td>
 
@@ -1310,7 +1139,13 @@ export default function PerencanaanPembelianView({
                       </td>
 
                       <td className="py-3 px-3.5 border-r border-slate-200 whitespace-nowrap font-medium text-slate-800 text-xs text-center">
-                        {item.status}
+                        {item.status === "Ditolak" ? (
+                          <span className="inline-block px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 font-bold">
+                            Ditolak
+                          </span>
+                        ) : (
+                          item.status
+                        )}
                       </td>
 
                       <td className="py-3 px-3.5 text-center whitespace-nowrap">
@@ -1323,6 +1158,10 @@ export default function PerencanaanPembelianView({
                               <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
                               <span>Lengkapi Data</span>
                             </button>
+                          ) : item.status === "Ditolak" ? (
+                            <span className="px-3 py-1.5 text-rose-600 font-semibold text-xs">
+                              Tidak disetujui
+                            </span>
                           ) : (
                             <button
                               onClick={() =>
@@ -1330,7 +1169,9 @@ export default function PerencanaanPembelianView({
                                   id: item.id,
                                   nama: item.namaBarang,
                                   harga: item.estimasiHarga * item.jumlah,
+                                  hargaSatuan: item.estimasiHarga,
                                   jumlah: item.jumlah,
+                                  jumlahDisetujui: item.jumlah,
                                   prioritas: item.prioritas,
                                 })
                               }
@@ -1500,7 +1341,13 @@ export default function PerencanaanPembelianView({
                       </td>
 
                       <td className="py-3 px-3.5 border-r border-slate-200 whitespace-nowrap font-medium text-slate-800 text-xs text-center">
-                        {item.status}
+                        {item.status === "Ditolak" ? (
+                          <span className="inline-block px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 font-bold">
+                            Ditolak
+                          </span>
+                        ) : (
+                          item.status
+                        )}
                       </td>
 
                       <td className="py-3 px-3.5 text-center whitespace-nowrap">
@@ -1513,6 +1360,10 @@ export default function PerencanaanPembelianView({
                               <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
                               <span>Lengkapi Data</span>
                             </button>
+                          ) : item.status === "Ditolak" ? (
+                            <span className="px-3 py-1.5 text-rose-600 font-semibold text-xs">
+                              Tidak disetujui
+                            </span>
                           ) : (
                             <button
                               onClick={() =>
@@ -1520,7 +1371,9 @@ export default function PerencanaanPembelianView({
                                   id: item.id,
                                   nama: item.namaKendaraan,
                                   harga: item.estimasiHarga * item.jumlah,
+                                  hargaSatuan: item.estimasiHarga,
                                   jumlah: item.jumlah,
+                                  jumlahDisetujui: item.jumlah,
                                   prioritas: item.prioritas,
                                 })
                               }
@@ -1625,19 +1478,17 @@ export default function PerencanaanPembelianView({
 
             <div className="flex items-center gap-1.5 border-l border-slate-200 pl-3">
               <span className="text-slate-400">Tampilkan:</span>
-              <select
-                value={perPage}
-                onChange={(e) => {
-                  setPerPage(Number(e.target.value));
+              <FormSelect
+                size="sm"
+                placement="top"
+                className="w-20"
+                value={String(perPage)}
+                onChange={(val) => {
+                  setPerPage(Number(val));
                   setCurrentPage(1);
                 }}
-                className="px-2 py-1 rounded-xl border border-slate-200 bg-white font-bold text-slate-700 cursor-pointer outline-hidden focus:border-blue-500"
-              >
-                <option value={10}>10</option>
-                <option value={25}>25</option>
-                <option value={50}>50</option>
-                <option value={100}>100</option>
-              </select>
+                options={[{ label: "10", value: "10" }, { label: "25", value: "25" }, { label: "50", value: "50" }, { label: "100", value: "100" }]}
+              />
             </div>
           </div>
 
@@ -1679,7 +1530,7 @@ export default function PerencanaanPembelianView({
                     Rencana Tervalidasi (Siap Masuk Inventaris)
                   </h3>
                   <p className="text-[11px] text-slate-500">
-                    Lengkapi data aset secara semi-otomatis untuk diimpor ke Data Inventaris.
+                    Lengkapi data aset yang telah disetujui sebelum dimasukkan ke Data Inventaris.
                   </p>
                 </div>
               </div>
@@ -1699,7 +1550,7 @@ export default function PerencanaanPembelianView({
                     Tidak ada rencana tervalidasi yang menggantung.
                   </p>
                   <p className="text-xs text-slate-400 mt-1">
-                    Semua pengadaan aset tervalidasi sudah resmi diimpor ke Data Inventaris.
+                    Semua pengadaan yang telah disetujui sudah dimasukkan ke Data Inventaris.
                   </p>
                 </div>
               ) : (
@@ -1716,14 +1567,14 @@ export default function PerencanaanPembelianView({
                             Aset Barang
                           </span>
                           <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                            ✓ Tervalidasi
+                            Tervalidasi
                           </span>
                         </div>
                         <h4 className="font-bold text-slate-900 text-sm truncate">
                           {item.namaBarang}
                         </h4>
                         <p className="text-[11px] text-slate-500 mt-0.5">
-                          {item.jumlah} Unit • Estimasi Total: {formatRupiah(item.estimasiHarga * item.jumlah)} • Alokasi: {item.ruanganAlokasi}
+                          {item.jumlah} Unit • Estimasi Total: {formatRupiah(item.estimasiHarga * item.jumlah)} • Alokasi: {namaRuangan(item.ruanganAlokasi) || "-"}
                         </p>
                       </div>
 
@@ -1761,7 +1612,7 @@ export default function PerencanaanPembelianView({
                           className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-98 text-white rounded-lg font-bold text-xs flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer"
                         >
                           <Sparkles className="w-3.5 h-3.5" />
-                          <span>⚡ Lengkapi Data</span>
+                          <span>Lengkapi Data</span>
                         </button>
                       </div>
                     </div>
@@ -1779,7 +1630,7 @@ export default function PerencanaanPembelianView({
                             Aset Kendaraan
                           </span>
                           <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                            ✓ Tervalidasi
+                            Tervalidasi
                           </span>
                         </div>
                         <h4 className="font-bold text-slate-900 text-sm truncate">
@@ -1824,7 +1675,7 @@ export default function PerencanaanPembelianView({
                           className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-98 text-white rounded-lg font-bold text-xs flex items-center gap-1.5 shadow-2xs transition-all cursor-pointer"
                         >
                           <Sparkles className="w-3.5 h-3.5" />
-                          <span>⚡ Lengkapi Data</span>
+                          <span>Lengkapi Data</span>
                         </button>
                       </div>
                     </div>
@@ -1836,25 +1687,24 @@ export default function PerencanaanPembelianView({
         </div>
       )}
 
-      {/* FORM MODAL SEMI-OTOMATIS: LENGKAPI DATA BARANG */}
+      {/* FORM MODAL: LENGKAPI DATA BARANG (PER UNIT) */}
       {completingBarangPlan && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-2xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-            <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-blue-50/50">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150 flex flex-col max-h-[90vh]">
+            <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-blue-50/50 shrink-0">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center font-bold">
                   <Boxes className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-slate-900 text-base">
-                    Lengkapi Data Barang (Semi-Otomatis)
-                  </h3>
-                  <p className="text-[11px] text-slate-400">
-                    Data pengadaan telah diisi otomatis. Lengkapi kode & register barang.
+                  <h3 className="font-bold text-slate-900 text-base">Lengkapi Data Barang</h3>
+                  <p className="text-[11px] text-slate-500">
+                    {completeBarangForm.units.length} unit disetujui. Isi data umum, lalu kode barang dan nomor register setiap unit.
                   </p>
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setCompletingBarangPlan(null)}
                 className="text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-100 cursor-pointer"
               >
@@ -1862,172 +1712,140 @@ export default function PerencanaanPembelianView({
               </button>
             </div>
 
-            <form onSubmit={handleFinalImportBarang} className="p-5 space-y-3.5 text-xs max-h-[80vh] overflow-y-auto">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Kode Barang (`kode_barang`)
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={completeBarangForm.kodeBarang}
-                    onChange={(e) =>
-                      setCompleteBarangForm({ ...completeBarangForm, kodeBarang: e.target.value })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-bold focus:ring-1 focus:ring-blue-500 focus:outline-none"
-                  />
-                </div>
+            <form onSubmit={handleFinalImportBarang} className="flex flex-col min-h-0 text-xs">
+              <div className="p-5 space-y-5 overflow-y-auto">
+                <section className="space-y-3">
+                  <h4 className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">Data Umum</h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-slate-700 mb-1">Nama Barang</label>
+                      <input
+                        type="text"
+                        required
+                        value={completeBarangForm.namaBarang}
+                        onChange={(e) => setCompleteBarangForm({ ...completeBarangForm, namaBarang: e.target.value })}
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Lokasi Ruangan</label>
+                      <FormSelect
+                        value={completeBarangForm.ruangan}
+                        onChange={(val) => setCompleteBarangForm({ ...completeBarangForm, ruangan: val })}
+                        options={ruanganOptions}
+                        placeholder="Pilih ruangan..."
+                        allowCustom
+                        customLabel={(t) => `Gunakan ruangan baru "${t}"`}
+                        searchPlaceholder="Cari atau ketik ruangan baru..."
+                        searchable
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Merk / Tipe</label>
+                      <input
+                        type="text"
+                        value={completeBarangForm.merkType}
+                        onChange={(e) => setCompleteBarangForm({ ...completeBarangForm, merkType: e.target.value })}
+                        placeholder="Contoh: Lenovo ThinkCentre M70"
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Tahun Perolehan</label>
+                      <input
+                        type="number"
+                        required
+                        value={completeBarangForm.tahun}
+                        onChange={(e) => setCompleteBarangForm({ ...completeBarangForm, tahun: e.target.value })}
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Harga per Unit (Rp)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={completeBarangForm.hargaSatuan}
+                        onChange={(e) => setCompleteBarangForm({ ...completeBarangForm, hargaSatuan: e.target.value })}
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Ukuran</label>
+                      <input
+                        type="text"
+                        value={completeBarangForm.ukuran}
+                        onChange={(e) => setCompleteBarangForm({ ...completeBarangForm, ukuran: e.target.value })}
+                        placeholder="Contoh: 24 inci"
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Bahan</label>
+                      <input
+                        type="text"
+                        value={completeBarangForm.bahan}
+                        onChange={(e) => setCompleteBarangForm({ ...completeBarangForm, bahan: e.target.value })}
+                        placeholder="Contoh: Plastik, Logam"
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Asal Perolehan</label>
+                      <input
+                        type="text"
+                        value={completeBarangForm.asal}
+                        onChange={(e) => setCompleteBarangForm({ ...completeBarangForm, asal: e.target.value })}
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Kondisi</label>
+                      <FormSelect
+                        value={completeBarangForm.kondisi}
+                        onChange={(val) => setCompleteBarangForm({ ...completeBarangForm, kondisi: val })}
+                        options={KONDISI_OPTIONS}
+                      />
+                    </div>
+                  </div>
+                </section>
 
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Nomor Register
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={completeBarangForm.nomorRegister}
-                    onChange={(e) =>
-                      setCompleteBarangForm({ ...completeBarangForm, nomorRegister: e.target.value })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
-                  />
-                </div>
+                <section className="space-y-2">
+                  <h4 className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
+                    Data Per Unit ({completeBarangForm.units.length} unit)
+                  </h4>
+                  {completeBarangForm.units.map((unit, index) => (
+                    <div key={index} className="p-3 rounded-xl border border-slate-200 bg-slate-50/60">
+                      <div className="text-[11px] font-bold text-slate-700 mb-2">Unit {index + 1}</div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            Kode Barang <span className="text-rose-500">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={unit.kodeBarang}
+                            onChange={(e) => updateBarangUnit(index, { kodeBarang: e.target.value })}
+                            className={INPUT_CLASS}
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">Nomor Register</label>
+                          <input
+                            type="text"
+                            value={unit.nomorRegister}
+                            onChange={(e) => updateBarangUnit(index, { nomorRegister: e.target.value })}
+                            className={INPUT_CLASS}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </section>
               </div>
 
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">
-                  Nama Barang
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={completeBarangForm.namaBarang}
-                  onChange={(e) =>
-                    setCompleteBarangForm({ ...completeBarangForm, namaBarang: e.target.value })
-                  }
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Lokasi Ruangan (`id_ruangan`)
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={completeBarangForm.ruangan}
-                    onChange={(e) =>
-                      setCompleteBarangForm({ ...completeBarangForm, ruangan: e.target.value })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Jumlah Unit (QTY)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    required
-                    value={completeBarangForm.qty}
-                    onChange={(e) =>
-                      setCompleteBarangForm({
-                        ...completeBarangForm,
-                        qty: e.target.value === "" ? "" : isNaN(parseInt(e.target.value, 10)) ? "" : parseInt(e.target.value, 10),
-                      })
-                    }
-                    placeholder="1"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Merk / Type
-                  </label>
-                  <input
-                    type="text"
-                    value={completeBarangForm.merkType}
-                    onChange={(e) =>
-                      setCompleteBarangForm({ ...completeBarangForm, merkType: e.target.value })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Ukuran
-                  </label>
-                  <input
-                    type="text"
-                    value={completeBarangForm.ukuran}
-                    onChange={(e) =>
-                      setCompleteBarangForm({ ...completeBarangForm, ukuran: e.target.value })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Bahan
-                  </label>
-                  <input
-                    type="text"
-                    value={completeBarangForm.bahan}
-                    onChange={(e) =>
-                      setCompleteBarangForm({ ...completeBarangForm, bahan: e.target.value })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Tahun Pembelian
-                  </label>
-                  <input
-                    type="number"
-                    value={completeBarangForm.tahun}
-                    onChange={(e) =>
-                      setCompleteBarangForm({
-                        ...completeBarangForm,
-                        tahun: parseInt(e.target.value) || 2024,
-                      })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Harga Satuan (Rp)
-                  </label>
-                  <input
-                    type="number"
-                    value={completeBarangForm.hargaSatuan}
-                    onChange={(e) =>
-                      setCompleteBarangForm({
-                        ...completeBarangForm,
-                        hargaSatuan: parseInt(e.target.value) || 0,
-                      })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
+              <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-end gap-2 shrink-0 bg-white">
                 <button
                   type="button"
                   onClick={() => setCompletingBarangPlan(null)}
@@ -2040,7 +1858,7 @@ export default function PerencanaanPembelianView({
                   className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold shadow-2xs flex items-center gap-1.5 cursor-pointer"
                 >
                   <Check className="w-4 h-4 stroke-[3]" />
-                  <span>Simpan ke Data Inventaris</span>
+                  <span>Simpan {completeBarangForm.units.length} Unit ke Data Inventaris</span>
                 </button>
               </div>
             </form>
@@ -2048,25 +1866,24 @@ export default function PerencanaanPembelianView({
         </div>
       )}
 
-      {/* FORM MODAL SEMI-OTOMATIS: LENGKAPI DATA KENDARAAN */}
+      {/* FORM MODAL: LENGKAPI DATA KENDARAAN (PER UNIT) */}
       {completingKendaraanPlan && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-2xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-            <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-purple-50/50">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-3xl overflow-hidden animate-in fade-in zoom-in-95 duration-150 flex flex-col max-h-[90vh]">
+            <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-purple-50/50 shrink-0">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-purple-600 text-white flex items-center justify-center font-bold">
                   <Car className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-slate-900 text-base">
-                    Lengkapi Data Kendaraan (Semi-Otomatis)
-                  </h3>
-                  <p className="text-[11px] text-slate-400">
-                    Data pengadaan armada telah diisi otomatis. Lengkapi No. Polisi, Rangka & Mesin.
+                  <h3 className="font-bold text-slate-900 text-base">Lengkapi Data Kendaraan</h3>
+                  <p className="text-[11px] text-slate-500">
+                    {completeKendaraanForm.units.length} unit disetujui. Isi data umum, lalu identitas setiap kendaraan.
                   </p>
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setCompletingKendaraanPlan(null)}
                 className="text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-100 cursor-pointer"
               >
@@ -2074,168 +1891,155 @@ export default function PerencanaanPembelianView({
               </button>
             </div>
 
-            <form onSubmit={handleFinalImportKendaraan} className="p-5 space-y-3.5 text-xs max-h-[80vh] overflow-y-auto">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Kode Kendaraan (`kode_aset_kendaraan`)
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={completeKendaraanForm.kodeAsetKendaraan}
-                    onChange={(e) =>
-                      setCompleteKendaraanForm({ ...completeKendaraanForm, kodeAsetKendaraan: e.target.value })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-bold focus:ring-1 focus:ring-purple-500 focus:outline-none"
-                  />
-                </div>
+            <form onSubmit={handleFinalImportKendaraan} className="flex flex-col min-h-0 text-xs">
+              <div className="p-5 space-y-5 overflow-y-auto">
+                <section className="space-y-3">
+                  <h4 className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">Data Umum</h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-slate-700 mb-1">Nama Kendaraan</label>
+                      <input
+                        type="text"
+                        required
+                        value={completeKendaraanForm.namaKendaraan}
+                        onChange={(e) => setCompleteKendaraanForm({ ...completeKendaraanForm, namaKendaraan: e.target.value })}
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Merk / Tipe</label>
+                      <input
+                        type="text"
+                        value={completeKendaraanForm.merkType}
+                        onChange={(e) => setCompleteKendaraanForm({ ...completeKendaraanForm, merkType: e.target.value })}
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Pabrik</label>
+                      <input
+                        type="text"
+                        value={completeKendaraanForm.pabrik}
+                        onChange={(e) => setCompleteKendaraanForm({ ...completeKendaraanForm, pabrik: e.target.value })}
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Tahun Perolehan</label>
+                      <input
+                        type="number"
+                        required
+                        value={completeKendaraanForm.tahun}
+                        onChange={(e) => setCompleteKendaraanForm({ ...completeKendaraanForm, tahun: e.target.value })}
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Nilai per Unit (Rp)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={completeKendaraanForm.nilai}
+                        onChange={(e) => setCompleteKendaraanForm({ ...completeKendaraanForm, nilai: e.target.value })}
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Asal Perolehan</label>
+                      <input
+                        type="text"
+                        value={completeKendaraanForm.asal}
+                        onChange={(e) => setCompleteKendaraanForm({ ...completeKendaraanForm, asal: e.target.value })}
+                        className={INPUT_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Kondisi</label>
+                      <FormSelect
+                        value={completeKendaraanForm.kondisi}
+                        onChange={(val) => setCompleteKendaraanForm({ ...completeKendaraanForm, kondisi: val })}
+                        options={KONDISI_OPTIONS}
+                      />
+                    </div>
+                  </div>
+                </section>
 
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    No. Polisi (Plat)
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={completeKendaraanForm.noPolisi}
-                    onChange={(e) =>
-                      setCompleteKendaraanForm({ ...completeKendaraanForm, noPolisi: e.target.value })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-bold focus:ring-1 focus:ring-purple-500 focus:outline-none"
-                  />
-                </div>
+                <section className="space-y-2">
+                  <h4 className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
+                    Data Per Unit ({completeKendaraanForm.units.length} unit)
+                  </h4>
+                  {completeKendaraanForm.units.map((unit, index) => (
+                    <div key={index} className="p-3 rounded-xl border border-slate-200 bg-slate-50/60">
+                      <div className="text-[11px] font-bold text-slate-700 mb-2">Kendaraan {index + 1}</div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            Kode Kendaraan <span className="text-rose-500">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={unit.kodeAsetKendaraan}
+                            onChange={(e) => updateKendaraanUnit(index, { kodeAsetKendaraan: e.target.value })}
+                            className={INPUT_CLASS}
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">
+                            Nomor Polisi <span className="text-rose-500">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={unit.noPolisi}
+                            onChange={(e) => updateKendaraanUnit(index, { noPolisi: e.target.value })}
+                            placeholder="Contoh: DA 1234 AB"
+                            className={INPUT_CLASS}
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">Nomor Register</label>
+                          <input
+                            type="text"
+                            value={unit.register}
+                            onChange={(e) => updateKendaraanUnit(index, { register: e.target.value })}
+                            className={INPUT_CLASS}
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">Nomor Rangka</label>
+                          <input
+                            type="text"
+                            value={unit.noRangka}
+                            onChange={(e) => updateKendaraanUnit(index, { noRangka: e.target.value })}
+                            className={INPUT_CLASS}
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">Nomor Mesin</label>
+                          <input
+                            type="text"
+                            value={unit.noMesin}
+                            onChange={(e) => updateKendaraanUnit(index, { noMesin: e.target.value })}
+                            className={INPUT_CLASS}
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-600 mb-1">Nomor BPKB</label>
+                          <input
+                            type="text"
+                            value={unit.noBpkb}
+                            onChange={(e) => updateKendaraanUnit(index, { noBpkb: e.target.value })}
+                            className={INPUT_CLASS}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </section>
               </div>
 
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">
-                  Nama Armada Kendaraan
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={completeKendaraanForm.namaKendaraan}
-                  onChange={(e) =>
-                    setCompleteKendaraanForm({ ...completeKendaraanForm, namaKendaraan: e.target.value })
-                  }
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-purple-500 focus:outline-none"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Merk / Type
-                  </label>
-                  <input
-                    type="text"
-                    value={completeKendaraanForm.merkType}
-                    onChange={(e) =>
-                      setCompleteKendaraanForm({ ...completeKendaraanForm, merkType: e.target.value })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-purple-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Pabrik Produsen
-                  </label>
-                  <input
-                    type="text"
-                    value={completeKendaraanForm.pabrik}
-                    onChange={(e) =>
-                      setCompleteKendaraanForm({ ...completeKendaraanForm, pabrik: e.target.value })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-purple-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    No. Rangka
-                  </label>
-                  <input
-                    type="text"
-                    value={completeKendaraanForm.noRangka}
-                    onChange={(e) =>
-                      setCompleteKendaraanForm({ ...completeKendaraanForm, noRangka: e.target.value })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-purple-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    No. Mesin
-                  </label>
-                  <input
-                    type="text"
-                    value={completeKendaraanForm.noMesin}
-                    onChange={(e) =>
-                      setCompleteKendaraanForm({ ...completeKendaraanForm, noMesin: e.target.value })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-purple-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    No. BPKB
-                  </label>
-                  <input
-                    type="text"
-                    value={completeKendaraanForm.noBpkb}
-                    onChange={(e) =>
-                      setCompleteKendaraanForm({ ...completeKendaraanForm, noBpkb: e.target.value })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-purple-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Jumlah Unit
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    required
-                    value={completeKendaraanForm.jumlah}
-                    onChange={(e) =>
-                      setCompleteKendaraanForm({
-                        ...completeKendaraanForm,
-                        jumlah: e.target.value === "" ? "" : isNaN(parseInt(e.target.value, 10)) ? "" : parseInt(e.target.value, 10),
-                      })
-                    }
-                    placeholder="1"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-purple-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Nilai Aset Unit (Rp)
-                  </label>
-                  <input
-                    type="number"
-                    value={completeKendaraanForm.nilai}
-                    onChange={(e) =>
-                      setCompleteKendaraanForm({
-                        ...completeKendaraanForm,
-                        nilai: parseInt(e.target.value) || 0,
-                      })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-purple-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
+              <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-end gap-2 shrink-0 bg-white">
                 <button
                   type="button"
                   onClick={() => setCompletingKendaraanPlan(null)}
@@ -2248,7 +2052,7 @@ export default function PerencanaanPembelianView({
                   className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold shadow-2xs flex items-center gap-1.5 cursor-pointer"
                 >
                   <Check className="w-4 h-4 stroke-[3]" />
-                  <span>Simpan ke Data Inventaris</span>
+                  <span>Simpan {completeKendaraanForm.units.length} Unit ke Data Inventaris</span>
                 </button>
               </div>
             </form>
@@ -2292,7 +2096,7 @@ export default function PerencanaanPembelianView({
                       namaBarang: e.target.value,
                     })
                   }
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                  className={INPUT_CLASS}
                 />
               </div>
 
@@ -2311,7 +2115,7 @@ export default function PerencanaanPembelianView({
                         estimasiHarga: parseInt(e.target.value) || 0,
                       })
                     }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                    className={INPUT_CLASS}
                   />
                 </div>
 
@@ -2331,7 +2135,7 @@ export default function PerencanaanPembelianView({
                       })
                     }
                     placeholder="1"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                    className={INPUT_CLASS}
                   />
                 </div>
               </div>
@@ -2341,7 +2145,7 @@ export default function PerencanaanPembelianView({
                   <label className="block font-bold text-slate-700 mb-1">
                     Prioritas
                   </label>
-                  <FormSelectDropdown
+                  <FormSelect
                     value={editingBarangItem.prioritas}
                     onChange={(val) =>
                       setEditingBarangItem({
@@ -2357,7 +2161,7 @@ export default function PerencanaanPembelianView({
                   <label className="block font-bold text-slate-700 mb-1">
                     Status
                   </label>
-                  <FormSelectDropdown
+                  <FormSelect
                     value={editingBarangItem.status}
                     onChange={(val) =>
                       setEditingBarangItem({
@@ -2384,7 +2188,7 @@ export default function PerencanaanPembelianView({
                         kategori: e.target.value,
                       })
                     }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                    className={INPUT_CLASS}
                   />
                 </div>
 
@@ -2392,16 +2196,15 @@ export default function PerencanaanPembelianView({
                   <label className="block font-bold text-slate-700 mb-1">
                     Alokasi Ruangan
                   </label>
-                  <input
-                    type="text"
-                    value={editingBarangItem.ruanganAlokasi}
-                    onChange={(e) =>
-                      setEditingBarangItem({
-                        ...editingBarangItem,
-                        ruanganAlokasi: e.target.value,
-                      })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                  <FormSelect
+                    value={namaRuangan(editingBarangItem.ruanganAlokasi)}
+                    onChange={(val) => setEditingBarangItem({ ...editingBarangItem, ruanganAlokasi: val })}
+                    options={ruanganOptions}
+                    placeholder="Pilih ruangan tujuan..."
+                    allowCustom
+                    customLabel={(t) => `Gunakan ruangan baru "${t}"`}
+                    searchPlaceholder="Cari atau ketik ruangan baru..."
+                    searchable
                   />
                 </div>
               </div>
@@ -2462,7 +2265,7 @@ export default function PerencanaanPembelianView({
                       namaKendaraan: e.target.value,
                     })
                   }
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                  className={INPUT_CLASS}
                 />
               </div>
 
@@ -2481,7 +2284,7 @@ export default function PerencanaanPembelianView({
                         estimasiHarga: parseInt(e.target.value) || 0,
                       })
                     }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                    className={INPUT_CLASS}
                   />
                 </div>
 
@@ -2501,7 +2304,7 @@ export default function PerencanaanPembelianView({
                       })
                     }
                     placeholder="1"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                    className={INPUT_CLASS}
                   />
                 </div>
               </div>
@@ -2520,7 +2323,7 @@ export default function PerencanaanPembelianView({
                         merkType: e.target.value,
                       })
                     }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                    className={INPUT_CLASS}
                   />
                 </div>
 
@@ -2537,7 +2340,7 @@ export default function PerencanaanPembelianView({
                         pabrik: e.target.value,
                       })
                     }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                    className={INPUT_CLASS}
                   />
                 </div>
               </div>
@@ -2547,7 +2350,7 @@ export default function PerencanaanPembelianView({
                   <label className="block font-bold text-slate-700 mb-1">
                     Prioritas
                   </label>
-                  <FormSelectDropdown
+                  <FormSelect
                     value={editingKendaraanItem.prioritas}
                     onChange={(val) =>
                       setEditingKendaraanItem({
@@ -2563,7 +2366,7 @@ export default function PerencanaanPembelianView({
                   <label className="block font-bold text-slate-700 mb-1">
                     Status
                   </label>
-                  <FormSelectDropdown
+                  <FormSelect
                     value={editingKendaraanItem.status}
                     onChange={(val) =>
                       setEditingKendaraanItem({
@@ -2589,7 +2392,7 @@ export default function PerencanaanPembelianView({
                       kegunaanDinas: e.target.value,
                     })
                   }
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                  className={INPUT_CLASS}
                 />
               </div>
 
@@ -2609,6 +2412,88 @@ export default function PerencanaanPembelianView({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DAFTAR RENCANA DITOLAK */}
+      {isRejectedModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-2xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-3xl overflow-hidden animate-in fade-in zoom-in-95 duration-150 flex flex-col max-h-[85vh]">
+            <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-rose-50/50 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center">
+                  <XCircle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-slate-900 text-base leading-tight">Rencana Ditolak</h3>
+                  <p className="text-[11px] text-slate-500">
+                    Unit pengadaan yang tidak disetujui, misalnya karena keterbatasan anggaran.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsRejectedModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto">
+              {rejectedPlans.length === 0 ? (
+                <div className="py-14 text-center">
+                  <CheckCircle2 className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                  <p className="text-sm font-semibold text-slate-600">Tidak ada rencana yang ditolak</p>
+                </div>
+              ) : (
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
+                    <tr>
+                      <th className="py-2.5 px-3 text-center w-10">No</th>
+                      <th className="py-2.5 px-3 text-left">Nama</th>
+                      <th className="py-2.5 px-3 text-center">Jenis</th>
+                      <th className="py-2.5 px-3 text-center">Jumlah</th>
+                      <th className="py-2.5 px-3 text-right">Harga Satuan</th>
+                      <th className="py-2.5 px-3 text-right">Total</th>
+                      <th className="py-2.5 px-3 text-center">Prioritas</th>
+                      {isAdmin && <th className="py-2.5 px-3 text-center">Aksi</th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {rejectedPlans.map((plan, index) => (
+                      <tr key={plan.id} className="hover:bg-slate-50/60">
+                        <td className="py-2.5 px-3 text-center text-slate-500">{index + 1}</td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-semibold text-slate-900">{plan.nama}</div>
+                          <div className="text-[11px] text-slate-400">{plan.keterangan}</div>
+                        </td>
+                        <td className="py-2.5 px-3 text-center text-slate-700">{plan.jenis}</td>
+                        <td className="py-2.5 px-3 text-center font-semibold text-slate-900">{plan.jumlah} Unit</td>
+                        <td className="py-2.5 px-3 text-right text-slate-700">{formatRupiah(plan.estimasiHarga)}</td>
+                        <td className="py-2.5 px-3 text-right font-semibold text-slate-900">
+                          {formatRupiah(plan.estimasiHarga * plan.jumlah)}
+                        </td>
+                        <td className="py-2.5 px-3 text-center text-slate-700">{plan.prioritas}</td>
+                        {isAdmin && (
+                          <td className="py-2.5 px-3 text-center">
+                            <button
+                              type="button"
+                              onClick={() => setDeletingItem({ id: plan.id, nama: plan.nama, jenis: plan.jenis })}
+                              className="px-2.5 py-1 text-rose-600 hover:bg-rose-50 rounded-lg font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Hapus
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -2642,7 +2527,7 @@ export default function PerencanaanPembelianView({
             <div className="p-5 space-y-4 text-xs">
               <p className="text-slate-600 text-xs">
                 Apakah Anda yakin ingin menghapus data rencana pengadaan{" "}
-                <span className="font-bold text-slate-900">"{deletingItem.nama}"</span>? Data yang dihapus tidak dapat dikembalikan.
+                <span className="font-bold text-slate-900">&quot;{deletingItem.nama}&quot;</span>? Data yang dihapus tidak dapat dikembalikan.
               </p>
 
               <div className="pt-2 flex items-center justify-end gap-2">
@@ -2700,12 +2585,36 @@ export default function PerencanaanPembelianView({
                   <span className="font-bold text-slate-900">{validatingItem.nama}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500 font-semibold">Total Anggaran:</span>
-                  <span className="font-bold text-slate-900">{formatRupiah(validatingItem.harga)}</span>
+                  <span className="text-slate-500 font-semibold">Jumlah Diajukan:</span>
+                  <span className="font-bold text-slate-900">{validatingItem.jumlah} Unit</span>
+                </div>
+                <div className="flex justify-between items-center gap-3">
+                  <label htmlFor="jumlah-disetujui" className="text-slate-500 font-semibold">
+                    Jumlah Disetujui:
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      id="jumlah-disetujui"
+                      type="number"
+                      min={1}
+                      max={validatingItem.jumlah}
+                      value={validatingItem.jumlahDisetujui}
+                      onChange={(e) =>
+                        setValidatingItem({
+                          ...validatingItem,
+                          jumlahDisetujui: e.target.value === "" ? "" : parseInt(e.target.value, 10),
+                        })
+                      }
+                      className="w-20 px-2 py-1 border border-slate-300 rounded-lg text-right font-bold text-slate-900 focus:outline-none focus:ring-1 focus:ring-emerald-500 focus:border-emerald-500"
+                    />
+                    <span className="font-bold text-slate-900">Unit</span>
+                  </div>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500 font-semibold">Jumlah Unit:</span>
-                  <span className="font-bold text-slate-900">{validatingItem.jumlah} Unit</span>
+                  <span className="text-slate-500 font-semibold">Total Anggaran Disetujui:</span>
+                  <span className="font-bold text-slate-900">
+                    {formatRupiah(validatingItem.hargaSatuan * (Number(validatingItem.jumlahDisetujui) || 0))}
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500 font-semibold">Prioritas:</span>
@@ -2713,9 +2622,34 @@ export default function PerencanaanPembelianView({
                 </div>
               </div>
 
-              <p className="text-slate-600 text-xs">
-                Apakah Anda yakin ingin memvalidasi pengadaan aset ini? Rencana ini akan otomatis <span className="font-bold text-emerald-700">dipindahkan ke antreanSiap Masuk Inventaris</span>.
-              </p>
+              {(() => {
+                const disetujui = Number(validatingItem.jumlahDisetujui);
+                const valid = Number.isInteger(disetujui) && disetujui >= 1 && disetujui <= validatingItem.jumlah;
+                const ditolak = validatingItem.jumlah - disetujui;
+                if (!valid) {
+                  return (
+                    <p className="text-rose-600 text-xs font-semibold">
+                      Jumlah disetujui harus antara 1 dan {validatingItem.jumlah} unit.
+                    </p>
+                  );
+                }
+                return (
+                  <p className="text-slate-600 text-xs">
+                    {ditolak > 0 ? (
+                      <>
+                        <span className="font-bold text-emerald-700">{disetujui} unit</span> akan dipindahkan ke antrean Siap
+                        Masuk Inventaris, dan{" "}
+                        <span className="font-bold text-rose-600">{ditolak} unit sisanya ditolak</span>.
+                      </>
+                    ) : (
+                      <>
+                        Apakah Anda yakin ingin memvalidasi pengadaan aset ini? Rencana ini akan otomatis{" "}
+                        <span className="font-bold text-emerald-700">dipindahkan ke antrean Siap Masuk Inventaris</span>.
+                      </>
+                    )}
+                  </p>
+                );
+              })()}
 
               <div className="pt-2 flex items-center justify-end gap-2">
                 <button
@@ -2776,7 +2710,7 @@ export default function PerencanaanPembelianView({
                         setNewBarangPlan({ ...newBarangPlan, namaBarang: e.target.value })
                       }
                       placeholder="Masukkan nama barang yang direncanakan..."
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                      className={INPUT_CLASS}
                     />
                   </div>
 
@@ -2796,7 +2730,7 @@ export default function PerencanaanPembelianView({
                           })
                         }
                         placeholder="Masukkan estimasi harga satuan..."
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                        className={INPUT_CLASS}
                       />
                     </div>
 
@@ -2816,7 +2750,7 @@ export default function PerencanaanPembelianView({
                           })
                         }
                         placeholder="1"
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                        className={INPUT_CLASS}
                       />
                     </div>
                   </div>
@@ -2826,7 +2760,7 @@ export default function PerencanaanPembelianView({
                       <label className="block font-bold text-slate-700 mb-1">
                         Prioritas
                       </label>
-                      <FormSelectDropdown
+                      <FormSelect
                         value={newBarangPlan.prioritas}
                         onChange={(val) =>
                           setNewBarangPlan({
@@ -2842,7 +2776,7 @@ export default function PerencanaanPembelianView({
                       <label className="block font-bold text-slate-700 mb-1">
                         Status Awal
                       </label>
-                      <FormSelectDropdown
+                      <FormSelect
                         value={newBarangPlan.status}
                         onChange={(val) =>
                           setNewBarangPlan({
@@ -2867,7 +2801,7 @@ export default function PerencanaanPembelianView({
                           setNewBarangPlan({ ...newBarangPlan, kategori: e.target.value })
                         }
                         placeholder="Masukkan kategori aset (misal: IT, Mebel)..."
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                        className={INPUT_CLASS}
                       />
                     </div>
 
@@ -2875,14 +2809,15 @@ export default function PerencanaanPembelianView({
                       <label className="block font-bold text-slate-700 mb-1">
                         Alokasi Ruangan
                       </label>
-                      <input
-                        type="text"
+                      <FormSelect
                         value={newBarangPlan.ruanganAlokasi}
-                        onChange={(e) =>
-                          setNewBarangPlan({ ...newBarangPlan, ruanganAlokasi: e.target.value })
-                        }
-                        placeholder="Masukkan alokasi ruangan tujuan..."
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                        onChange={(val) => setNewBarangPlan({ ...newBarangPlan, ruanganAlokasi: val })}
+                        options={ruanganOptions}
+                        placeholder="Pilih ruangan tujuan..."
+                        allowCustom
+                        customLabel={(t) => `Gunakan ruangan baru "${t}"`}
+                        searchPlaceholder="Cari atau ketik ruangan baru..."
+                        searchable
                       />
                     </div>
                   </div>
@@ -2904,7 +2839,7 @@ export default function PerencanaanPembelianView({
                         })
                       }
                       placeholder="Masukkan nama armada kendaraan..."
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                      className={INPUT_CLASS}
                     />
                   </div>
 
@@ -2924,7 +2859,7 @@ export default function PerencanaanPembelianView({
                           })
                         }
                         placeholder="Masukkan estimasi harga unit..."
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                        className={INPUT_CLASS}
                       />
                     </div>
 
@@ -2944,7 +2879,7 @@ export default function PerencanaanPembelianView({
                           })
                         }
                         placeholder="1"
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                        className={INPUT_CLASS}
                       />
                     </div>
                   </div>
@@ -2964,7 +2899,7 @@ export default function PerencanaanPembelianView({
                           })
                         }
                         placeholder="Masukkan merk dan tipe kendaraan..."
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                        className={INPUT_CLASS}
                       />
                     </div>
 
@@ -2982,7 +2917,7 @@ export default function PerencanaanPembelianView({
                           })
                         }
                         placeholder="Masukkan nama pabrik / manufaktur..."
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                        className={INPUT_CLASS}
                       />
                     </div>
                   </div>
@@ -2992,7 +2927,7 @@ export default function PerencanaanPembelianView({
                       <label className="block font-bold text-slate-700 mb-1">
                         Prioritas
                       </label>
-                      <FormSelectDropdown
+                      <FormSelect
                         value={newKendaraanPlan.prioritas}
                         onChange={(val) =>
                           setNewKendaraanPlan({
@@ -3008,7 +2943,7 @@ export default function PerencanaanPembelianView({
                       <label className="block font-bold text-slate-700 mb-1">
                         Status Awal
                       </label>
-                      <FormSelectDropdown
+                      <FormSelect
                         value={newKendaraanPlan.status}
                         onChange={(val) =>
                           setNewKendaraanPlan({
@@ -3035,7 +2970,7 @@ export default function PerencanaanPembelianView({
                         })
                       }
                       placeholder="Masukkan penjelasan kegunaan dinas atau operasional..."
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none"
+                      className={INPUT_CLASS}
                     />
                   </div>
                 </>

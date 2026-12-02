@@ -1,6 +1,11 @@
 "use client";
 
-import React, { useState, useMemo, useEffect, useRef } from "react";
+import { FilterSelect, FormSelect } from "@/components/ui/Select";
+import { todayLocal } from "@/lib/date";
+import { isAdminRole, type UserAccount } from "@/types/user";
+import { getStoredUser } from "@/lib/session";
+import { useSubmitGuard } from "@/lib/useSubmitGuard";
+import React, { useState, useMemo, useEffect } from "react";
 import {
   Trash2,
   Boxes,
@@ -11,24 +16,23 @@ import {
   RotateCcw,
   ChevronLeft,
   ChevronRight,
-  ChevronDown,
-  AlertTriangle,
   X,
   RefreshCcw,
   CheckCircle2,
-  FileSpreadsheet,
-  User,
+  AlertTriangle,
 } from "lucide-react";
 import {
   fetchAsetTidakTerpakai,
   createAsetTidakTerpakai,
   deleteAsetTidakTerpakai,
-  getExportAsetTidakTerpakaiUrl,
+  updateAsetTidakTerpakai,
+  getApiErrorMessage,
 } from "@/services/api";
 import KeteranganDropdownCell from "./KeteranganDropdownCell";
 import KeteranganFormInput from "./KeteranganFormInput";
-import { getItemPemegang, saveItemPemegang, parseKet } from "@/services/photoHelper";
+import { getItemPemegang, parseKet } from "@/services/photoHelper";
 import { exportToExcel } from "@/services/excelExportHelper";
+import type { ApiAsetTidakTerpakai } from "@/types/api";
 
 export interface AsetTidakTerpakaiItem {
   id: string;
@@ -58,148 +62,16 @@ export interface AsetTidakTerpakaiItem {
   createdAt?: string;
 }
 
-const INITIAL_UNUSED: AsetTidakTerpakaiItem[] = [];
 
-function FilterSelectDropdown({
-  value,
-  onChange,
-  options,
-  defaultLabel,
-  searchPlaceholder = "Cari...",
-  searchable = false,
-}: {
-  value: string;
-  onChange: (val: string) => void;
-  options: { label: string; value: string }[];
-  defaultLabel: string;
-  searchPlaceholder?: string;
-  searchable?: boolean;
-}) {
-  const [isOpen, setIsOpen] = useState(false);
-  const [search, setSearch] = useState("");
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  const selectedItem = options.find((opt) => opt.value.toLowerCase() === value.toLowerCase());
-  const displayLabel = selectedItem ? selectedItem.label : defaultLabel;
-  const filtered = options.filter((opt) =>
-    opt.label.toLowerCase().includes(search.toLowerCase())
-  );
-
-  return (
-    <div ref={containerRef} className="relative">
-      <button
-        type="button"
-        onClick={() => {
-          setIsOpen((prev) => !prev);
-          setSearch("");
-        }}
-        className="px-3.5 py-2 bg-white border border-slate-200 hover:border-slate-300 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 cursor-pointer transition-all shadow-2xs flex items-center gap-2 max-w-[200px]"
-      >
-        <span className="truncate">{displayLabel}</span>
-        <ChevronDown
-          className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-200 ${
-            isOpen ? "rotate-180" : ""
-          }`}
-        />
-      </button>
-
-      {isOpen && (
-        <div className="absolute right-0 sm:left-0 top-full mt-1 min-w-[170px] bg-white border border-slate-200 rounded-xl shadow-xl z-50 p-2 animate-in fade-in zoom-in-95 duration-100">
-          {searchable && (
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={searchPlaceholder}
-              autoFocus
-              className="w-full px-2.5 py-1.5 mb-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:bg-white focus:ring-1 focus:ring-blue-500"
-            />
-          )}
-          <div className="max-h-48 overflow-y-auto space-y-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                onChange("semua");
-                setIsOpen(false);
-              }}
-              className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center justify-between cursor-pointer ${
-                value === "semua" || !value
-                  ? "bg-blue-50 text-blue-700 font-bold"
-                  : "text-slate-700 hover:bg-slate-50"
-              }`}
-            >
-              <span>{defaultLabel}</span>
-              {(value === "semua" || !value) && (
-                <span className="text-blue-600 font-bold text-xs">✓</span>
-              )}
-            </button>
-            <div className="my-1 border-t border-slate-100" />
-            {filtered.length === 0 ? (
-              <div className="px-2.5 py-2 text-xs text-slate-400 text-center italic">
-                Tidak ditemukan
-              </div>
-            ) : (
-              filtered.map((opt) => {
-                const isSelected = value.toLowerCase() === opt.value.toLowerCase();
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => {
-                      onChange(opt.value);
-                      setIsOpen(false);
-                    }}
-                    className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center justify-between cursor-pointer ${
-                      isSelected
-                        ? "bg-blue-50 text-blue-700 font-bold"
-                        : "text-slate-700 hover:bg-slate-50"
-                    }`}
-                  >
-                    <span className="truncate">{opt.label}</span>
-                    {isSelected && (
-                      <span className="text-blue-600 font-bold text-xs">✓</span>
-                    )}
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-import { UserAccount } from "./LoginView";
 
 export default function AsetTidakTerpakaiView({
   currentUser,
 }: {
   currentUser?: UserAccount | null;
 } = {}) {
-  // Check Admin role (from prop or session storage fallback)
-  const activeRole =
-    currentUser?.role ||
-    (typeof window !== "undefined"
-      ? (() => {
-          try {
-            return JSON.parse(sessionStorage.getItem("inventaris_current_user") || "{}")?.role;
-          } catch {
-            return undefined;
-          }
-        })()
-      : undefined);
-  const isAdmin = activeRole === "Admin" || activeRole === "Super Admin";
+  // Role dari props, fallback ke sesi tersimpan
+  const activeRole = currentUser?.role ?? getStoredUser()?.role;
+  const isAdmin = isAdminRole(activeRole);
 
   const [items, setItems] = useState<AsetTidakTerpakaiItem[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -212,6 +84,7 @@ export default function AsetTidakTerpakaiView({
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<"success" | "error">("success");
 
   // New Record Form State
   const [newRecord, setNewRecord] = useState({
@@ -226,7 +99,7 @@ export default function AsetTidakTerpakaiView({
       | "Usia Pakai Habis"
       | "Kadaluarsa"
       | "Afkir / Hilang",
-    tanggalPenarikan: new Date().toISOString().slice(0, 10),
+    tanggalPenarikan: todayLocal(),
     status: "Diarsipkan" as "Dihapuskan" | "Diarsipkan" | "Dalam Lelang",
     nilaiAset: "" as number | string,
     ket: "",
@@ -241,7 +114,7 @@ export default function AsetTidakTerpakaiView({
       pemegang: "",
       jumlah: "",
       alasanPenarikan: "Rusak Berat",
-      tanggalPenarikan: new Date().toISOString().slice(0, 10),
+      tanggalPenarikan: todayLocal(),
       status: "Diarsipkan",
       nilaiAset: "",
       ket: "",
@@ -258,7 +131,7 @@ export default function AsetTidakTerpakaiView({
       });
 
       if (res && res.success && Array.isArray(res.data)) {
-        const mapped: AsetTidakTerpakaiItem[] = res.data.map((item: any) => ({
+        const mapped: AsetTidakTerpakaiItem[] = res.data.map((item: ApiAsetTidakTerpakai) => ({
           id: item.id_pengalihan || String(item.id || item.kode_aset || Math.random()),
           jenisAset: (item.jenis_aset || (item.kode_aset?.startsWith("KND") ? "Kendaraan" : "Barang")) as "Barang" | "Kendaraan",
           kodeAset: item.kode_aset || item.kode_barang || item.kode_aset_kendaraan || "-",
@@ -267,7 +140,7 @@ export default function AsetTidakTerpakaiView({
           merkType: item.merk_type || item.merk || "-",
           ruanganOrNoPolisi: item.ruangan_or_no_polisi || item.ruangan || item.no_polisi || "-",
           noPolisi: item.no_polisi || (item.jenis_aset === "Kendaraan" ? item.ruangan_or_no_polisi : "-") || "-",
-          pemegang: item.pemegang || item.pemakai || getItemPemegang(item.kode_aset || item.kode_barang || item.id, "-"),
+          pemegang: item.pemegang || item.pemakai || getItemPemegang(String(item.kode_aset || item.kode_barang || item.id || ""), "-"),
           tahun: item.tahun ? Number(item.tahun) : undefined,
           noMesin: item.no_mesin || "-",
           noBpkb: item.no_bpkb || "-",
@@ -276,10 +149,10 @@ export default function AsetTidakTerpakaiView({
           bahan: item.bahan || "-",
           ukuran: item.ukuran || "-",
           asal: item.asal || item.asal_usul || "-",
-          kondisi: item.kondisi || "Aset Tidak Terpakai",
+          kondisi: item.kondisi || "Aset Non-Aktif",
           jumlah: Number(item.jumlah) || 1,
           alasanPenarikan: item.alasan_penarikan || "Rusak Berat",
-          tanggalPenarikan: item.tanggal_penarikan || new Date().toISOString().slice(0, 10),
+          tanggalPenarikan: item.tanggal_penarikan || todayLocal(),
           status: item.status || "Diarsipkan",
           nilaiAset: Number(item.nilai_aset || item.nilai || item.harga) || 0,
           ket: item.ket || "",
@@ -288,7 +161,7 @@ export default function AsetTidakTerpakaiView({
         setItems(mapped);
       }
     } catch (err) {
-      console.warn("Failed to load aset tidak terpakai from API, using local state", err);
+      console.warn("Failed to load aset non-aktif from API, using local state", err);
     } finally {
       setIsLoading(false);
     }
@@ -302,34 +175,13 @@ export default function AsetTidakTerpakaiView({
     return "Rp " + val.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
   };
 
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, tone: "success" | "error" = "success") => {
+    setToastTone(tone);
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3000);
   };
 
   // Metrics
-  const metrics = useMemo(() => {
-    const totalUnitBarang = items
-      .filter((i) => i.jenisAset === "Barang")
-      .reduce((acc, curr) => acc + curr.jumlah, 0);
-
-    const totalUnitKendaraan = items
-      .filter((i) => i.jenisAset === "Kendaraan")
-      .reduce((acc, curr) => acc + curr.jumlah, 0);
-
-    const totalNilaiAset = items.reduce((acc, curr) => acc + curr.nilaiAset, 0);
-    const totalDiarsipkan = items.filter((i) => i.status === "Diarsipkan").length;
-    const totalDalamLelang = items.filter((i) => i.status === "Dalam Lelang").length;
-
-    return {
-      totalUnitBarang,
-      totalUnitKendaraan,
-      totalNilaiAset,
-      totalDiarsipkan,
-      totalDalamLelang,
-    };
-  }, [items]);
-
   // Filtered List
   const filteredItems = useMemo(() => {
     return items.filter((item) => {
@@ -367,15 +219,16 @@ export default function AsetTidakTerpakaiView({
     setCurrentPage(1);
   };
 
-  const handleAddRecord = async (e: React.FormEvent) => {
+  // Cegah klik/submit ganda yang bisa membuat data dobel
+  const guardSubmit = useSubmitGuard();
+
+  const handleAddRecord = guardSubmit(async (e: React.FormEvent) => {
     e.preventDefault();
-    const kodePrefix = newRecord.jenisAset === "Barang" ? "BRG" : "KND";
-    const kodeNum = (items.length + 100).toString();
-    const autoKode = newRecord.kodeAset || `${kodePrefix}-${kodeNum}`;
 
     const payload = {
       jenis_aset: newRecord.jenisAset,
-      kode_aset: autoKode,
+      // Kosong = kode catatan dibuat server (TT-xxx), tidak pernah menimpa aset aktif
+      kode_aset: newRecord.kodeAset.trim(),
       nama_aset: newRecord.namaAset || "Aset Non-Aktif",
       ruangan_or_no_polisi: newRecord.ruanganOrNoPolisi || "-",
       pemegang: newRecord.pemegang || "-",
@@ -393,37 +246,16 @@ export default function AsetTidakTerpakaiView({
         `Penarikan aset ${newRecord.jenisAset} (${payload.nama_aset}) berhasil dicatat!`
       );
       setIsModalOpen(false);
+      resetNewRecordForm();
       loadDataFromApi();
     } catch (err) {
-      console.warn("API create error, using local fallback", err);
-      const itemToAdd: AsetTidakTerpakaiItem = {
-        id: Date.now().toString(),
-        jenisAset: newRecord.jenisAset,
-        kodeAset: autoKode,
-        namaAset: payload.nama_aset,
-        ruanganOrNoPolisi: payload.ruangan_or_no_polisi,
-        pemegang: payload.pemegang,
-        jumlah: payload.jumlah,
-        alasanPenarikan: newRecord.alasanPenarikan,
-        tanggalPenarikan: newRecord.tanggalPenarikan,
-        status: newRecord.status,
-        nilaiAset: payload.nilai_aset,
-        ket: payload.ket,
-      };
-
-      setItems([itemToAdd, ...items]);
-      setIsModalOpen(false);
-      showToast(
-        `Penarikan aset ${newRecord.jenisAset} (${itemToAdd.namaAset}) berhasil dicatat!`
-      );
+      showToast(getApiErrorMessage(err, "Gagal mencatat aset non-aktif."), "error");
     }
-
-    resetNewRecordForm();
-  };
+  });
 
   const handleRestoreItem = async (id: string) => {
     if (!isAdmin) {
-      showToast("Hanya Admin yang memiliki hak akses untuk memulihkan atau menghapus data.");
+      showToast("Hanya Admin yang memiliki hak akses untuk memulihkan atau menghapus data.", "error");
       return;
     }
     const target = items.find((i) => i.id === id);
@@ -436,7 +268,8 @@ export default function AsetTidakTerpakaiView({
       try {
         await deleteAsetTidakTerpakai(id);
       } catch (err) {
-        console.warn("API delete error", err);
+        showToast(getApiErrorMessage(err, "Gagal memproses data aset."), "error");
+        return;
       }
       setItems((prev) => prev.filter((i) => i.id !== id));
       showToast(`Aset (${target.namaAset}) berhasil diproses.`);
@@ -444,7 +277,13 @@ export default function AsetTidakTerpakaiView({
     }
   };
 
-  const handleUpdateItemKet = (id: string, newFormattedKet: string) => {
+  const handleUpdateItemKet = async (id: string, newFormattedKet: string) => {
+    try {
+      await updateAsetTidakTerpakai(id, { ket: newFormattedKet });
+    } catch (err) {
+      showToast(getApiErrorMessage(err, "Gagal menyimpan keterangan & foto."), "error");
+      return;
+    }
     setItems((prev) =>
       prev.map((item) => (item.id === id ? { ...item, ket: newFormattedKet } : item))
     );
@@ -453,7 +292,7 @@ export default function AsetTidakTerpakaiView({
 
   const exportExcel = () => {
     if (filteredItems.length === 0) {
-      showToast("Tidak ada data aset tidak terpakai yang sesuai filter untuk diekspor.");
+      showToast("Tidak ada data aset non-aktif yang sesuai filter untuk diekspor.");
       return;
     }
 
@@ -483,7 +322,7 @@ export default function AsetTidakTerpakaiView({
       item.nomorRegister || "-",
       item.ruanganOrNoPolisi || "-",
       item.pemegang || "-",
-      item.kondisi || "Aset Tidak Terpakai",
+      item.kondisi || "Aset Non-Aktif",
       Number(item.jumlah) || 1,
       Number(item.nilaiAset) || 0,
       (Number(item.nilaiAset) || 0) * (Number(item.jumlah) || 1),
@@ -493,24 +332,33 @@ export default function AsetTidakTerpakaiView({
       parseKet(item.ket).text || "-",
     ]);
 
-    const filename = `aset_tidak_terpakai_${new Date().toISOString().slice(0, 10)}`;
+    const filename = `aset_non_aktif_${todayLocal()}`;
 
     exportToExcel({
       filename,
-      sheetName: "Aset Tidak Terpakai",
+      sheetName: "Aset Non-Aktif",
       headers,
       rows,
     });
 
-    showToast(`Berhasil mengunduh ${filteredItems.length} data Aset Tidak Terpakai ke Excel (.xlsx)!`);
+    showToast(`Berhasil mengunduh ${filteredItems.length} data Aset Non-Aktif ke Excel (.xlsx)!`);
   };
 
   return (
     <div className="space-y-6 relative">
       {/* TOAST NOTIFICATION */}
       {toastMessage && (
-        <div className="fixed top-5 right-5 z-50 bg-emerald-700 text-white px-4 py-3 rounded-xl shadow-lg flex items-center gap-2.5 text-xs font-semibold animate-in fade-in slide-in-from-top-4 duration-200">
-          <CheckCircle2 className="w-5 h-5 text-emerald-200" />
+        <div
+          role={toastTone === "error" ? "alert" : "status"}
+          className={`fixed top-5 right-5 z-[60] max-w-sm text-white px-4 py-3 rounded-xl shadow-lg flex items-center gap-2.5 text-xs font-semibold animate-in fade-in slide-in-from-top-4 duration-200 ${
+            toastTone === "error" ? "bg-rose-600" : "bg-emerald-700"
+          }`}
+        >
+          {toastTone === "error" ? (
+            <AlertTriangle className="w-5 h-5 text-rose-100 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-5 h-5 text-emerald-200 shrink-0" />
+          )}
           <span>{toastMessage}</span>
         </div>
       )}
@@ -574,10 +422,10 @@ export default function AsetTidakTerpakaiView({
             <div className="flex items-center gap-2">
               <h2 className="text-xl font-bold text-slate-900 tracking-tight">
                 {activeSubTab === "semua"
-                  ? "Aset Tidak Terpakai"
+                  ? "Aset Non-Aktif"
                   : activeSubTab === "Barang"
-                  ? "Aset Tidak Terpakai Barang"
-                  : "Aset Tidak Terpakai Kendaraan"}
+                  ? "Aset Non-Aktif Barang"
+                  : "Aset Non-Aktif Kendaraan"}
               </h2>
               <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-600 border border-slate-200">
                 {filteredItems.length} Aset
@@ -632,7 +480,7 @@ export default function AsetTidakTerpakaiView({
 
             {/* SECONDARY FILTER SELECTS */}
             <div className="flex flex-wrap items-center gap-2">
-              <FilterSelectDropdown
+              <FilterSelect
                 value={selectedAlasan}
                 onChange={(val) => {
                   setSelectedAlasan(val);
@@ -647,7 +495,7 @@ export default function AsetTidakTerpakaiView({
                 ]}
               />
 
-              <FilterSelectDropdown
+              <FilterSelect
                 value={selectedStatus}
                 onChange={(val) => {
                   setSelectedStatus(val);
@@ -709,7 +557,7 @@ export default function AsetTidakTerpakaiView({
                       <div className="flex flex-col items-center justify-center gap-2.5">
                         <div className="w-8 h-8 border-3 border-slate-700 border-t-transparent rounded-full animate-spin" />
                         <span className="text-xs font-semibold text-slate-600">
-                          Memuat data aset barang tidak terpakai...
+                          Memuat data aset barang non-aktif...
                         </span>
                       </div>
                     </td>
@@ -717,7 +565,7 @@ export default function AsetTidakTerpakaiView({
                 ) : paginatedItems.length === 0 ? (
                   <tr>
                     <td colSpan={isAdmin ? 17 : 16} className="py-10 text-center text-slate-500 font-medium">
-                      Tidak ada aset barang tidak terpakai yang sesuai dengan filter.
+                      Tidak ada aset barang non-aktif yang sesuai dengan filter.
                     </td>
                   </tr>
                 ) : (
@@ -745,7 +593,7 @@ export default function AsetTidakTerpakaiView({
                           <span className="block text-[10px] text-slate-500">Asal: {item.asal}</span>
                         )}
                       </td>
-                      <td className="py-3 px-3.5 border-r border-slate-200 whitespace-nowrap font-medium text-slate-800 text-xs text-center">{item.kondisi || "Aset Tidak Terpakai"}</td>
+                      <td className="py-3 px-3.5 border-r border-slate-200 whitespace-nowrap font-medium text-slate-800 text-xs text-center">{item.kondisi || "Aset Non-Aktif"}</td>
                       <td className="py-3 px-3.5 border-r border-slate-200 whitespace-nowrap font-bold text-slate-900 text-center">{item.jumlah} Unit</td>
                       <td className="py-3 px-3.5 border-r border-slate-200 whitespace-nowrap font-bold text-slate-900 text-center">{formatRupiah(item.nilaiAset)}</td>
                       <td className="py-3 px-3.5 border-r border-slate-200 whitespace-nowrap font-medium text-slate-800 text-xs text-center">{item.alasanPenarikan}</td>
@@ -817,7 +665,7 @@ export default function AsetTidakTerpakaiView({
                       <div className="flex flex-col items-center justify-center gap-2.5">
                         <div className="w-8 h-8 border-3 border-slate-700 border-t-transparent rounded-full animate-spin" />
                         <span className="text-xs font-semibold text-slate-600">
-                          Memuat data aset kendaraan tidak terpakai...
+                          Memuat data aset kendaraan non-aktif...
                         </span>
                       </div>
                     </td>
@@ -825,7 +673,7 @@ export default function AsetTidakTerpakaiView({
                 ) : paginatedItems.length === 0 ? (
                   <tr>
                     <td colSpan={isAdmin ? 23 : 22} className="py-10 text-center text-slate-500 font-medium">
-                      Tidak ada aset kendaraan tidak terpakai yang sesuai dengan filter.
+                      Tidak ada aset kendaraan non-aktif yang sesuai dengan filter.
                     </td>
                   </tr>
                 ) : (
@@ -854,7 +702,7 @@ export default function AsetTidakTerpakaiView({
                       <td className="py-3 px-3.5 border-r border-slate-200 whitespace-nowrap font-medium text-slate-800 text-xs text-center">{item.bahan || "-"}</td>
                       <td className="py-3 px-3.5 border-r border-slate-200 whitespace-nowrap font-medium text-slate-800 text-xs text-center">{item.ukuran || "-"}</td>
                       <td className="py-3 px-3.5 border-r border-slate-200 whitespace-nowrap font-medium text-slate-800 text-xs text-center">{item.asal || "-"}</td>
-                      <td className="py-3 px-3.5 border-r border-slate-200 whitespace-nowrap font-medium text-slate-800 text-xs text-center">{item.kondisi || "Aset Tidak Terpakai"}</td>
+                      <td className="py-3 px-3.5 border-r border-slate-200 whitespace-nowrap font-medium text-slate-800 text-xs text-center">{item.kondisi || "Aset Non-Aktif"}</td>
                       <td className="py-3 px-3.5 border-r border-slate-200 whitespace-nowrap font-bold text-slate-900 text-center">{item.jumlah} Unit</td>
                       <td className="py-3 px-3.5 border-r border-slate-200 whitespace-nowrap font-bold text-slate-900 text-center">{formatRupiah(item.nilaiAset)}</td>
                       <td className="py-3 px-3.5 border-r border-slate-200 whitespace-nowrap font-medium text-slate-800 text-xs text-center">{item.alasanPenarikan}</td>
@@ -921,7 +769,7 @@ export default function AsetTidakTerpakaiView({
                       <div className="flex flex-col items-center justify-center gap-2.5">
                         <div className="w-8 h-8 border-3 border-slate-700 border-t-transparent rounded-full animate-spin" />
                         <span className="text-xs font-semibold text-slate-600">
-                          Memuat data aset tidak terpakai...
+                          Memuat data aset non-aktif...
                         </span>
                       </div>
                     </td>
@@ -929,7 +777,7 @@ export default function AsetTidakTerpakaiView({
                 ) : paginatedItems.length === 0 ? (
                   <tr>
                     <td colSpan={isAdmin ? 18 : 17} className="py-10 text-center text-slate-500 font-medium">
-                      Tidak ada aset tidak terpakai yang sesuai dengan filter.
+                      Tidak ada aset non-aktif yang sesuai dengan filter.
                     </td>
                   </tr>
                 ) : (
@@ -964,7 +812,7 @@ export default function AsetTidakTerpakaiView({
                           <span className="block text-[10px] text-slate-500">Asal: {item.asal}</span>
                         )}
                       </td>
-                      <td className="py-3 px-3.5 border-r border-slate-200 whitespace-nowrap font-medium text-slate-800 text-xs text-center">{item.kondisi || "Aset Tidak Terpakai"}</td>
+                      <td className="py-3 px-3.5 border-r border-slate-200 whitespace-nowrap font-medium text-slate-800 text-xs text-center">{item.kondisi || "Aset Non-Aktif"}</td>
                       <td className="py-3 px-3.5 border-r border-slate-200 whitespace-nowrap font-bold text-slate-900 text-center">{item.jumlah} Unit</td>
                       <td className="py-3 px-3.5 border-r border-slate-200 whitespace-nowrap font-bold text-slate-900 text-center">{formatRupiah(item.nilaiAset)}</td>
                       <td className="py-3 px-3.5 border-r border-slate-200 whitespace-nowrap font-medium text-slate-800 text-xs text-center">{item.alasanPenarikan}</td>
@@ -1025,20 +873,17 @@ export default function AsetTidakTerpakaiView({
 
             <div className="flex items-center gap-1.5 border-l border-slate-200 pl-4">
               <span>Tampilkan:</span>
-              <select
-                value={perPage}
-                onChange={(e) => {
-                  setPerPage(Number(e.target.value));
+              <FormSelect
+                size="sm"
+                placement="top"
+                className="w-20"
+                value={String(perPage)}
+                onChange={(val) => {
+                  setPerPage(Number(val));
                   setCurrentPage(1);
                 }}
-                aria-label="Jumlah item per halaman"
-                className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold text-slate-700 cursor-pointer focus:outline-none focus:border-rose-500"
-              >
-                <option value={10}>10</option>
-                <option value={25}>25</option>
-                <option value={50}>50</option>
-                <option value={100}>100</option>
-              </select>
+                options={[{ label: "10", value: "10" }, { label: "25", value: "25" }, { label: "50", value: "50" }, { label: "100", value: "100" }]}
+              />
             </div>
           </div>
 
@@ -1080,7 +925,7 @@ export default function AsetTidakTerpakaiView({
                   <Trash2 className="w-5 h-5" />
                 </div>
                 <h3 className="font-bold text-slate-900 text-base">
-                  Catat Penarikan Aset Tidak Terpakai
+                  Catat Penarikan Aset Non-Aktif
                 </h3>
               </div>
               <button
@@ -1100,19 +945,15 @@ export default function AsetTidakTerpakaiView({
                   <label className="block font-bold text-slate-700 mb-1">
                     Kategori Jenis Aset
                   </label>
-                  <select
+                  <FormSelect
                     value={newRecord.jenisAset}
-                    onChange={(e) =>
+                    onChange={(val) =>
                       setNewRecord({
                         ...newRecord,
-                        jenisAset: e.target.value as "Barang" | "Kendaraan",
-                      })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-rose-500 focus:outline-none bg-white font-semibold"
-                  >
-                    <option value="Barang">Aset Barang</option>
-                    <option value="Kendaraan">Aset Kendaraan</option>
-                  </select>
+                        jenisAset: val as "Barang" | "Kendaraan",
+                      })}
+                    options={[{ label: "Aset Barang", value: "Barang" }, { label: "Aset Kendaraan", value: "Kendaraan" }]}
+                  />
                 </div>
 
                 <div>
@@ -1126,7 +967,7 @@ export default function AsetTidakTerpakaiView({
                       setNewRecord({ ...newRecord, kodeAset: e.target.value })
                     }
                     placeholder={
-                      newRecord.jenisAset === "Barang" ? "Contoh: BRG-001 (Otomatis jika kosong)" : "Contoh: KND-001 (Otomatis jika kosong)"
+                      newRecord.jenisAset === "Barang" ? "Contoh: BRG-001 (kosongkan untuk catatan manual)" : "Contoh: KND-001 (kosongkan untuk catatan manual)"
                     }
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-bold focus:ring-1 focus:ring-rose-500 focus:outline-none placeholder:font-normal placeholder:text-slate-400"
                   />
@@ -1217,41 +1058,30 @@ export default function AsetTidakTerpakaiView({
                   <label className="block font-bold text-slate-700 mb-1">
                     Alasan Penarikan
                   </label>
-                  <select
+                  <FormSelect
                     value={newRecord.alasanPenarikan}
-                    onChange={(e) =>
+                    onChange={(val) =>
                       setNewRecord({
                         ...newRecord,
-                        alasanPenarikan: e.target.value as any,
-                      })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-rose-500 focus:outline-none bg-white font-semibold"
-                  >
-                    <option value="Rusak Berat">Rusak Berat</option>
-                    <option value="Usia Pakai Habis">Usia Pakai Habis</option>
-                    <option value="Kadaluarsa">Kadaluarsa</option>
-                    <option value="Afkir / Hilang">Afkir / Hilang</option>
-                  </select>
+                        alasanPenarikan: val as typeof newRecord.alasanPenarikan,
+                      })}
+                    options={[{ label: "Rusak Berat", value: "Rusak Berat" }, { label: "Usia Pakai Habis", value: "Usia Pakai Habis" }, { label: "Kadaluarsa", value: "Kadaluarsa" }, { label: "Afkir / Hilang", value: "Afkir / Hilang" }]}
+                  />
                 </div>
 
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">
                     Status Pengalihan
                   </label>
-                  <select
+                  <FormSelect
                     value={newRecord.status}
-                    onChange={(e) =>
+                    onChange={(val) =>
                       setNewRecord({
                         ...newRecord,
-                        status: e.target.value as any,
-                      })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-1 focus:ring-rose-500 focus:outline-none bg-white font-semibold"
-                  >
-                    <option value="Diarsipkan">Diarsipkan</option>
-                    <option value="Dalam Lelang">Dalam Lelang</option>
-                    <option value="Dihapuskan">Dihapuskan</option>
-                  </select>
+                        status: val as typeof newRecord.status,
+                      })}
+                    options={[{ label: "Diarsipkan", value: "Diarsipkan" }, { label: "Dalam Lelang", value: "Dalam Lelang" }, { label: "Dihapuskan", value: "Dihapuskan" }]}
+                  />
                 </div>
               </div>
 

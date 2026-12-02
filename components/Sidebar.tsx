@@ -1,7 +1,6 @@
 "use client";
 
 import React from "react";
-import { UserAccount } from "./LoginView";
 import {
   Database,
   FileText,
@@ -12,15 +11,8 @@ import {
   Users,
   Package,
 } from "lucide-react";
-
-export type TabType =
-  | "data-inventaris"
-  | "perencanaan"
-  | "persediaan"
-  | "aset-tidak-terpakai"
-  | "surat-bast"
-  | "pegawai"
-  | "kelola-akun";
+import { canAccessTab as canAccessUserTab } from "@/lib/access";
+import type { TabType, UserAccount } from "@/types/user";
 
 interface SidebarProps {
   activeTab: TabType;
@@ -35,29 +27,7 @@ export default function Sidebar({
   currentUser,
   onLogout,
 }: SidebarProps) {
-  const canAccessTab = (tab: TabType): boolean => {
-    if (tab === "kelola-akun") {
-      return currentUser?.role === "Super Admin";
-    }
-    if (currentUser?.role === "Super Admin") {
-      return true;
-    }
-    if (Array.isArray(currentUser?.modulAkses) && currentUser.modulAkses.length > 0) {
-      return currentUser.modulAkses.includes(tab);
-    }
-    // Default fallback if modulAkses is empty
-    if (currentUser?.role === "Admin") {
-      return [
-        "perencanaan",
-        "data-inventaris",
-        "persediaan",
-        "aset-tidak-terpakai",
-        "surat-bast",
-        "pegawai",
-      ].includes(tab);
-    }
-    return ["data-inventaris", "persediaan", "perencanaan", "aset-tidak-terpakai"].includes(tab);
-  };
+  const canAccessTab = (tab: TabType) => canAccessUserTab(currentUser, tab);
 
   return (
     <aside className="w-64 bg-[#ebf0f8] border-r border-[#d6e0ed] flex flex-col justify-between shrink-0">
@@ -126,7 +96,7 @@ export default function Sidebar({
             </button>
           )}
 
-          {/* Aset Tidak Terpakai Tab */}
+          {/* Aset Non-Aktif Tab */}
           {canAccessTab("aset-tidak-terpakai") && (
             <button
               onClick={() => setActiveTab("aset-tidak-terpakai")}
@@ -137,11 +107,11 @@ export default function Sidebar({
               }`}
             >
               <Trash2 className={`w-[18px] h-[18px] shrink-0 ${activeTab === "aset-tidak-terpakai" ? "text-blue-700" : "text-slate-600"}`} />
-              <span>Aset Tidak Terpakai</span>
+              <span>Aset Non-Aktif</span>
             </button>
           )}
 
-          {/* Surat BAST Tab */}
+          {/* Surat BAST / Berita Acara Tab */}
           {canAccessTab("surat-bast") && (
             <button
               onClick={() => setActiveTab("surat-bast")}
@@ -152,7 +122,7 @@ export default function Sidebar({
               }`}
             >
               <ClipboardCheck className={`w-[18px] h-[18px] shrink-0 ${activeTab === "surat-bast" ? "text-blue-700" : "text-slate-600"}`} />
-              <span>Surat BAST</span>
+              <span>Berita Acara (BAST)</span>
             </button>
           )}
 

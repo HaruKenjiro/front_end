@@ -1,5 +1,9 @@
 "use client";
 
+import { FormSelect } from "@/components/ui/Select";
+import { todayLocal } from "@/lib/date";
+import { isAdminRole, type UserAccount } from "@/types/user";
+import { getStoredUser } from "@/lib/session";
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 
 import {
@@ -13,12 +17,56 @@ import {
   fetchPegawai,
   PegawaiItem,
 } from "@/services/api";
-import { UserAccount } from "./LoginView";
+import { extractList } from "@/lib/apiData";
+import type { ApiAsetBarang, ApiAsetKendaraan } from "@/types/api";
+
+type Text = string | null | undefined;
+
+/**
+ * Sumber data aset untuk BAST: item dari daftar aset API (field berawalan `_`
+ * ditambahkan saat dimuat) atau data dari tombol cepat "Buat BAST" di tabel inventaris.
+ */
+export interface BastAsetSource {
+  _uid?: string;
+  _jenis?: "Barang" | "Kendaraan";
+  _kode?: Text;
+  _nama?: Text;
+  _reg?: Text;
+  _merk?: Text;
+  _tahun?: string | number | null;
+  _kondisi?: Text;
+  _pemegang?: Text;
+  _ruangan?: Text;
+  id?: string | number;
+  jenis_aset?: "Barang" | "Kendaraan";
+  kode_aset?: Text;
+  kode_barang?: Text;
+  kode_aset_kendaraan?: Text;
+  nama_aset?: Text;
+  nama_barang?: Text;
+  nama_kendaraan?: Text;
+  nomor_register?: Text;
+  register?: Text;
+  merk_type?: Text;
+  tahun?: string | number | null;
+  kondisi?: Text;
+  kondisi_saat_serah?: Text;
+  pemegang?: Text;
+  pemakai?: Text;
+  ruangan?: Text;
+  no_polisi?: Text;
+  no_mesin?: Text;
+  no_rangka?: Text;
+  no_bpkb?: Text;
+  pabrik?: Text;
+  kode_pegawai?: Text;
+  pegawai?: PegawaiItem | null;
+}
 
 interface BastFormModalProps {
   currentUser: UserAccount;
   editingBast: SuratBast | null;
-  quickItemData?: any;
+  quickItemData?: BastAsetSource | null;
   onClose: () => void;
   onSaved: () => void;
 }
@@ -55,11 +103,12 @@ const inputCls = "w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-l
 const labelCls = "block text-[10px] font-extrabold text-slate-400 mb-1.5 uppercase tracking-widest";
 
 // Helper getters
-const getAsetKode = (a: any) => (a?._kode || a?.kode_aset || a?.kode_barang || a?.kode_aset_kendaraan || "").trim();
-const getAsetNama = (a: any) => (a?._nama || a?.nama_aset || a?.nama_barang || a?.nama_kendaraan || "").trim();
-const getAsetReg = (a: any) => (a?._reg || a?.nomor_register || a?.register || "").trim();
-const getAsetJenis = (a: any) => a?._jenis || a?.jenis_aset || (a?.no_polisi ? "Kendaraan" : "Barang");
-const getAsetPemegang = (a: any) => (a?._pemegang || a?.pemegang || a?.pegawai?.nama_pegawai || "").trim();
+const getAsetKode = (a: BastAsetSource) => (a?._kode || a?.kode_aset || a?.kode_barang || a?.kode_aset_kendaraan || "").trim();
+const getAsetNama = (a: BastAsetSource) => (a?._nama || a?.nama_aset || a?.nama_barang || a?.nama_kendaraan || "").trim();
+const getAsetReg = (a: BastAsetSource) => (a?._reg || a?.nomor_register || a?.register || "").trim();
+const getAsetJenis = (a: BastAsetSource): "Barang" | "Kendaraan" =>
+  a?._jenis || a?.jenis_aset || (a?.no_polisi ? "Kendaraan" : "Barang");
+const getAsetPemegang = (a: BastAsetSource) => (a?._pemegang || a?.pemegang || a?.pegawai?.nama_pegawai || "").trim();
 
 // Helper normalisasi nama orang (menghapus gelar akademik & tanda baca agar perbandingan presisi dan akurat)
 const normalizePersonName = (name: string): string => {
@@ -72,7 +121,7 @@ const normalizePersonName = (name: string): string => {
 };
 
 // Helper similarity check untuk pemegang aset (presisi tanpa salah mencocokkan nama lain)
-const isAsetHeldBy = (a: any, targetName: string, targetKodePegawai?: string) => {
+const isAsetHeldBy = (a: BastAsetSource, targetName: string, targetKodePegawai?: string) => {
   if (!targetName || targetName.trim().length < 2) return false;
 
   // 1. Cocokkan kode pegawai jika ada di kedua belah pihak
@@ -94,7 +143,7 @@ const isAsetHeldBy = (a: any, targetName: string, targetKodePegawai?: string) =>
 };
 
 // Helper check apakah aset sudah masuk dalam daftar items BAST
-const isAsetAlreadyInItems = (aset: any, currentItems: BastDetailItem[]) => {
+const isAsetAlreadyInItems = (aset: BastAsetSource, currentItems: BastDetailItem[]) => {
   const kode = getAsetKode(aset);
   const reg = getAsetReg(aset);
   const nama = getAsetNama(aset);
@@ -115,16 +164,16 @@ const isAsetAlreadyInItems = (aset: any, currentItems: BastDetailItem[]) => {
 };
 
 // Factory helper buat objek BastDetailItem
-const buildBastItem = (aset: any): BastDetailItem => {
+const buildBastItem = (aset: BastAsetSource): BastDetailItem => {
   return {
     id: `item-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
-    jenis_aset: getAsetJenis(aset) as "Barang" | "Kendaraan",
+    jenis_aset: getAsetJenis(aset),
     kode_aset: getAsetKode(aset) || "-",
     nama_aset: getAsetNama(aset) || "-",
     nomor_register: getAsetReg(aset) || "-",
     merk_type: aset._merk || aset.merk_type || "-",
     tahun: aset._tahun ?? aset.tahun ?? "-",
-    kondisi_saat_serah: aset._kondisi || aset.kondisi || "Baik",
+    kondisi_saat_serah: aset._kondisi || aset.kondisi || aset.kondisi_saat_serah || "Baik",
     kelengkapan: "",
     catatan: "",
     no_polisi: aset.no_polisi || undefined,
@@ -143,19 +192,16 @@ export default function BastFormModal({
   onClose,
   onSaved,
 }: BastFormModalProps) {
-  const activeRole =
-    currentUser?.role ||
-    (typeof window !== "undefined"
-      ? JSON.parse(sessionStorage.getItem("inventaris_current_user") || "{}")?.role
-      : "Petugas");
-  const isAdmin = activeRole === "Admin" || activeRole === "Super Admin";
+  // Role dari props, fallback ke sesi tersimpan
+  const activeRole = currentUser?.role ?? getStoredUser()?.role;
+  const isAdmin = isAdminRole(activeRole);
 
   const isEdit = !!editingBast;
   const [isSaving, setIsSaving] = useState(false);
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
   const [fieldErrors, setFieldErrors] = useState<Record<string, boolean>>({});
 
-  const today = new Date().toISOString().split("T")[0];
+  const today = todayLocal();
   const clearFieldError = (field: string) =>
     setFieldErrors((prev) => { const n = { ...prev }; delete n[field]; return n; });
 
@@ -193,7 +239,7 @@ export default function BastFormModal({
   const [asetSearchRaw, setAsetSearchRaw] = useState("");
   const asetSearch = useDebounce(asetSearchRaw, 400);
   const [asetFilterTab, setAsetFilterTab] = useState<"semua" | "barang" | "kendaraan" | "pemegang">("semua");
-  const [asetList, setAsetList] = useState<any[]>([]);
+  const [asetList, setAsetList] = useState<BastAsetSource[]>([]);
   const [isLoadingAset, setIsLoadingAset] = useState(false);
 
   const [klausul, setKlausul] = useState(KLAUSUL_DEFAULT);
@@ -205,8 +251,7 @@ export default function BastFormModal({
   useEffect(() => {
     fetchPegawai({ per_page: "all" })
       .then((res) => {
-        const list = res?.data ?? (Array.isArray(res) ? res : []);
-        setPegawaiMaster(list);
+        setPegawaiMaster(extractList<PegawaiItem>(res));
       })
       .catch(() => {});
   }, []);
@@ -282,7 +327,7 @@ export default function BastFormModal({
 
 
   // Helper auto sync Pihak 2 dari data aset
-  const syncP2FromAset = (aset: any) => {
+  const syncP2FromAset = (aset: BastAsetSource) => {
     const holder = getAsetPemegang(aset);
     const asetKode = aset.kode_pegawai || aset.pegawai?.kode_pegawai;
     if (asetKode && !p2KodePegawai) {
@@ -294,7 +339,7 @@ export default function BastFormModal({
       if (!p2Nip && aset.pegawai.nip) setP2Nip(aset.pegawai.nip);
       if ((!p2Jabatan || p2Jabatan === "-") && aset.pegawai.jabatan) setP2Jabatan(aset.pegawai.jabatan);
       if (!p2Ruangan && (aset.pegawai.ruangan || aset._ruangan || aset.ruangan)) {
-        setP2Ruangan(aset.pegawai.ruangan || aset._ruangan || aset.ruangan);
+        setP2Ruangan(aset.pegawai.ruangan || aset._ruangan || aset.ruangan || "");
       }
       if ((!p2Pangkat || p2Pangkat === "-") && aset.pegawai.pangkat) setP2Pangkat(aset.pegawai.pangkat);
     } else if (holder && holder !== "-") {
@@ -312,7 +357,7 @@ export default function BastFormModal({
       }
     }
     if (!p2Ruangan && (aset._ruangan || aset.ruangan)) {
-      setP2Ruangan(aset._ruangan || aset.ruangan);
+      setP2Ruangan(aset._ruangan || aset.ruangan || "");
     }
   };
 
@@ -351,8 +396,7 @@ export default function BastFormModal({
   // Efek inisialisasi jika ada quickItemData dari tombol cepat inventaris
   useEffect(() => {
     if (!quickItemData) return;
-    const jenis: "Barang" | "Kendaraan" = quickItemData.jenis_aset || "Barang";
-    setNomorSurat(generateNomorBast(jenis));
+    setNomorSurat(generateNomorBast());
 
     if (quickItemData.pegawai) {
       setP2KodePegawai(quickItemData.pegawai.kode_pegawai || quickItemData.kode_pegawai || "");
@@ -389,10 +433,7 @@ export default function BastFormModal({
         fetchAsetKendaraan({ search: asetSearch, per_page: 500 }).catch(() => ({ data: [] })),
       ]);
 
-      const rawB = (resBarang as any)?.data ?? resBarang ?? [];
-      const rawK = (resKendaraan as any)?.data ?? resKendaraan ?? [];
-
-      const listB = (Array.isArray(rawB) ? rawB : []).map((b: any) => ({
+      const listB: BastAsetSource[] = extractList<ApiAsetBarang & { id?: string }>(resBarang).map((b) => ({
         ...b,
         _uid: `barang-${b.id || b.kode_barang}-${b.nomor_register || Math.random().toString(36)}`,
         _jenis: "Barang" as const,
@@ -408,7 +449,7 @@ export default function BastFormModal({
         kode_pegawai: b.kode_pegawai,
       }));
 
-      const listK = (Array.isArray(rawK) ? rawK : []).map((k: any) => ({
+      const listK: BastAsetSource[] = extractList<ApiAsetKendaraan & { id?: string }>(resKendaraan).map((k) => ({
         ...k,
         _uid: `kendaraan-${k.id || k.kode_aset_kendaraan}-${k.register || Math.random().toString(36)}`,
         _jenis: "Kendaraan" as const,
@@ -449,14 +490,14 @@ export default function BastFormModal({
   const countKendaraan = useMemo(() => asetList.filter((a) => a._jenis === "Kendaraan").length, [asetList]);
 
   // Aksi ketika mengklik aset di panel kanan (langsung tambahkan aset yang diklik)
-  const handleSelectAset = (aset: any) => {
+  const handleSelectAset = (aset: BastAsetSource) => {
     if (isAsetAlreadyInItems(aset, items)) return;
     syncP2FromAset(aset);
     setItems((prev) => [...prev, buildBastItem(aset)]);
   };
 
   // Aksi tombol cepat: Masukkan SEMUA Aset Milik Pemegang dari panel kanan
-  const handleAddAllPemegangAssets = (assetsToAdd?: any[]) => {
+  const handleAddAllPemegangAssets = (assetsToAdd?: BastAsetSource[]) => {
     const target = assetsToAdd || unaddedPemegangAsets;
     const unadded = target.filter((a) => !isAsetAlreadyInItems(a, items));
     if (unadded.length > 0) {
@@ -633,11 +674,11 @@ export default function BastFormModal({
                   <div>
                     <label className={labelCls}>Jenis Penggunaan</label>
                     <div className="relative">
-                      <select value={jenisPenggunaan} onChange={(e) => setJenisPenggunaan(e.target.value as any)} className={`${inputCls} appearance-none cursor-pointer pr-8 font-semibold`}>
-                        <option value="Penggunaan Tetap">Penggunaan Tetap</option>
-                        <option value="Peminjaman Sementara">Peminjaman Sementara</option>
-                      </select>
-                      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none text-xs">▾</span>
+                      <FormSelect
+                        value={jenisPenggunaan}
+                        onChange={(val) => setJenisPenggunaan(val as SuratBast["jenis_penggunaan"])}
+                        options={[{ label: "Penggunaan Tetap", value: "Penggunaan Tetap" }, { label: "Peminjaman Sementara", value: "Peminjaman Sementara" }]}
+                      />
                     </div>
                   </div>
                   {jenisPenggunaan === "Peminjaman Sementara" && (
@@ -756,7 +797,7 @@ export default function BastFormModal({
                                       <span className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-black">{p.kode_pegawai}</span>
                                       <span className="truncate">{p.nama_pegawai}</span>
                                     </div>
-                                    {isSelected && <span className="text-blue-500 text-[10px] font-bold shrink-0">✓ Dipilih</span>}
+                                    {isSelected && <span className="text-blue-500 text-[10px] font-bold shrink-0">Dipilih</span>}
                                   </div>
                                   <div className="text-[10px] text-slate-400 truncate flex items-center gap-2 pl-0.5">
                                     {p.nip && <span>NIP: {p.nip}</span>}
@@ -804,7 +845,7 @@ export default function BastFormModal({
                           <div className="text-[10px] text-slate-500 mt-1 font-medium">
                             {unaddedPemegangAsets.length > 0
                               ? `${unaddedPemegangAsets.length} aset belum dimasukkan ke BAST ini`
-                              : "✓ Seluruh aset pegawai sudah masuk dalam BAST"}
+                              : "Seluruh aset pegawai sudah masuk dalam BAST"}
                           </div>
                         </div>
                         {unaddedPemegangAsets.length > 0 && (
@@ -900,7 +941,7 @@ export default function BastFormModal({
                 ]).map((tab) => (
                   <button
                     key={tab.key}
-                    onClick={() => setAsetFilterTab(tab.key as any)}
+                    onClick={() => setAsetFilterTab(tab.key)}
                     className={`flex-1 py-1.5 px-2 text-[10px] font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap flex flex-col items-center ${
                       asetFilterTab === tab.key
                         ? "bg-white text-slate-800 shadow-sm"
@@ -932,7 +973,7 @@ export default function BastFormModal({
                   <span className="text-[10px] text-slate-400">Coba ubah filter atau kata kunci pencarian</span>
                 </div>
               ) : (
-                displayedAsetList.map((aset: any) => {
+                displayedAsetList.map((aset, index) => {
                   const kode = aset._kode;
                   const isSelected = isAsetAlreadyInItems(aset, items);
                   const holder = getAsetPemegang(aset);
@@ -940,7 +981,7 @@ export default function BastFormModal({
 
                   return (
                     <button
-                      key={aset._uid || `${kode}-${aset._reg || Math.random()}`}
+                      key={aset._uid || `${kode}-${aset._reg || index}`}
                       onClick={() => handleSelectAset(aset)}
                       disabled={isSelected}
                       className={`w-full flex items-center gap-3 p-3 rounded-xl border text-left transition-all cursor-pointer group ${
@@ -1040,13 +1081,12 @@ export default function BastFormModal({
                         <div>
                           <label className="block text-[9px] font-extrabold text-slate-400 mb-1 uppercase tracking-widest">Kondisi Saat Serah</label>
                           <div className="relative">
-                            <select value={item.kondisi_saat_serah} onChange={(e) => handleUpdateItem(item.id, "kondisi_saat_serah", e.target.value)}
-                              className="w-full appearance-none px-2.5 py-1.5 text-[10px] border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-1 focus:ring-blue-300 cursor-pointer font-semibold text-slate-700 transition-all">
-                              <option>Baik</option>
-                              <option>Rusak Ringan</option>
-                              <option>Perlu Perbaikan</option>
-                            </select>
-                            <span className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none text-[9px]">▾</span>
+                            <FormSelect
+                              size="sm"
+                              value={item.kondisi_saat_serah}
+                              onChange={(val) => handleUpdateItem(item.id, "kondisi_saat_serah", val)}
+                              options={[{ label: "Baik", value: "Baik" }, { label: "Rusak Ringan", value: "Rusak Ringan" }, { label: "Perlu Perbaikan", value: "Perlu Perbaikan" }]}
+                            />
                           </div>
                         </div>
                         <div>

@@ -7,7 +7,6 @@ import {
   Image as ImageIcon,
   Plus,
   Trash2,
-  ExternalLink,
   Eye,
   Loader2,
   Link as LinkIcon,

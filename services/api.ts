@@ -1,4 +1,6 @@
 import axios from 'axios';
+import { clearSession, getToken } from '@/lib/session';
+import type { ApiUser, UserRole } from '@/types/user';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000/api';
 
@@ -10,31 +12,53 @@ const api = axios.create({
   },
 });
 
-// Interceptor to inject Bearer Token automatically
+// Sisipkan Bearer token ke setiap request
 api.interceptors.request.use((config) => {
-  if (typeof window !== 'undefined') {
-    const token =
-      sessionStorage.getItem('inventaris_token') ||
-      localStorage.getItem('inventaris_token');
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
+  const token = getToken();
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
 });
+
+// Token kedaluwarsa / tidak valid -> hapus sesi dan kembali ke halaman login
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const isLoginRequest = error?.config?.url?.includes('/auth/login');
+    if (error?.response?.status === 401 && !isLoginRequest && typeof window !== 'undefined') {
+      clearSession();
+      window.location.reload();
+    }
+    return Promise.reject(error);
+  }
+);
+
+/** Ambil pesan error dari response API (fallback ke pesan default). */
+export const getApiErrorMessage = (err: unknown, fallback: string): string =>
+  (err as { response?: { data?: { message?: string } } })?.response?.data?.message || fallback;
 
 export default api;
 
 // ============================================
 // 1. MODUL AUTENTIKASI (/auth)
 // ============================================
+interface ApiResponse<T> {
+  success: boolean;
+  message?: string;
+  data: T;
+}
+
 export const loginUser = async (email: string, password: string) => {
-  const response = await api.post('/auth/login', { email, password });
+  const response = await api.post<ApiResponse<{ token: string; user: ApiUser }>>('/auth/login', {
+    email,
+    password,
+  });
   return response.data;
 };
 
 export const fetchCurrentUser = async () => {
-  const response = await api.get('/auth/me');
+  const response = await api.get<ApiResponse<ApiUser>>('/auth/me');
   return response.data;
 };
 
@@ -50,40 +74,35 @@ export const logoutUser = async () => {
 // ============================================
 // 2. MODUL KELOLA AKUN (/users)
 // ============================================
+export interface UserPayload {
+  nama?: string;
+  email?: string;
+  password?: string;
+  role?: UserRole;
+  modul_akses?: string[] | null;
+}
+
 export const fetchUsers = async (search = '', role = '') => {
-  const response = await api.get('/users', {
+  const response = await api.get<ApiResponse<ApiUser[]>>('/users', {
     params: { search, role },
   });
   return response.data;
 };
 
-export const createUser = async (data: {
-  nama: string;
-  email: string;
-  password: string;
-  role: 'Super Admin' | 'Admin' | 'Petugas';
-  modul_akses?: string[] | null;
-}) => {
-  const response = await api.post('/users', data);
+export const createUser = async (
+  data: Required<Pick<UserPayload, 'nama' | 'email' | 'password' | 'role'>> & UserPayload
+) => {
+  const response = await api.post<ApiResponse<ApiUser>>('/users', data);
   return response.data;
 };
 
-export const updateUser = async (
-  id: string,
-  data: {
-    nama?: string;
-    email?: string;
-    password?: string;
-    role?: 'Super Admin' | 'Admin' | 'Petugas';
-    modul_akses?: string[] | null;
-  }
-) => {
-  const response = await api.put(`/users/${id}`, data);
+export const updateUser = async (id: string, data: UserPayload) => {
+  const response = await api.put<ApiResponse<ApiUser>>(`/users/${id}`, data);
   return response.data;
 };
 
 export const deleteUser = async (id: string) => {
-  const response = await api.delete(`/users/${id}`);
+  const response = await api.delete<ApiResponse<null>>(`/users/${id}`);
   return response.data;
 };
 
@@ -151,14 +170,6 @@ export const deleteAsetBarang = async (kode: string) => {
   return response.data;
 };
 
-export const getExportAsetBarangUrl = (params: { search?: string; kondisi?: string; tahun?: number | string } = {}) => {
-  const query = new URLSearchParams();
-  if (params.search) query.append('search', params.search);
-  if (params.kondisi && params.kondisi !== 'semua') query.append('kondisi', params.kondisi);
-  if (params.tahun) query.append('tahun', String(params.tahun));
-  return `${API_BASE_URL}/aset-barang/export/csv?${query.toString()}`;
-};
-
 // ============================================
 // 5. MODUL ASET KENDARAAN (/aset-kendaraan)
 // ============================================
@@ -186,14 +197,6 @@ export const updateAsetKendaraan = async (kode: string, data: Record<string, unk
 export const deleteAsetKendaraan = async (kode: string) => {
   const response = await api.delete(`/aset-kendaraan/${kode}`);
   return response.data;
-};
-
-export const getExportAsetKendaraanUrl = (params: { search?: string; kondisi?: string; tahun?: number | string } = {}) => {
-  const query = new URLSearchParams();
-  if (params.search) query.append('search', params.search);
-  if (params.kondisi && params.kondisi !== 'semua') query.append('kondisi', params.kondisi);
-  if (params.tahun) query.append('tahun', String(params.tahun));
-  return `${API_BASE_URL}/aset-kendaraan/export/csv?${query.toString()}`;
 };
 
 // ============================================
@@ -224,8 +227,15 @@ export const deletePerencanaan = async (id: string) => {
   return response.data;
 };
 
-export const validasiPerencanaan = async (id: string, status = 'Disetujui') => {
-  const response = await api.patch(`/perencanaan/${id}/validasi`, { status });
+/**
+ * Ubah status rencana. `jumlahDisetujui` < jumlah rencana = disetujui sebagian:
+ * sisa unit dicatat server sebagai baris baru berstatus "Ditolak".
+ */
+export const validasiPerencanaan = async (id: string, status = 'Disetujui', jumlahDisetujui?: number) => {
+  const response = await api.patch(`/perencanaan/${id}/validasi`, {
+    status,
+    ...(jumlahDisetujui !== undefined ? { jumlah_disetujui: jumlahDisetujui } : {}),
+  });
   return response.data;
 };
 
@@ -256,33 +266,21 @@ export const createAsetTidakTerpakai = async (data: Record<string, unknown>) => 
   return response.data;
 };
 
+export const updateAsetTidakTerpakai = async (
+  id: string,
+  data: { ket?: string; status?: string; alasan_penarikan?: string }
+) => {
+  const response = await api.put(`/aset-tidak-terpakai/${id}`, data);
+  return response.data;
+};
+
 export const deleteAsetTidakTerpakai = async (id: string) => {
   const response = await api.delete(`/aset-tidak-terpakai/${id}`);
   return response.data;
 };
 
-export const getExportAsetTidakTerpakaiUrl = () => {
-  return `${API_BASE_URL}/aset-tidak-terpakai/export/csv`;
-};
-
 // ============================================
-// 8. MODUL IMPORT KIB (B) AUTO-SPLIT (/import-kib)
-// ============================================
-export const importKibData = async (payload: {
-  barang: Record<string, unknown>[];
-  kendaraan: Record<string, unknown>[];
-}) => {
-  const response = await api.post('/import-kib', payload);
-  return response.data;
-};
-
-export const resetAllInventaris = async () => {
-  const response = await api.delete('/reset-inventaris');
-  return response.data;
-};
-
-// ============================================
-// 8.5. MODUL DATA PEGAWAI / PEMAKAI ASET (/pegawai)
+// 8. MODUL DATA PEGAWAI / PEMAKAI ASET (/pegawai)
 // ============================================
 export interface PegawaiItem {
   kode_pegawai: string;
@@ -478,13 +476,13 @@ export const fetchGeneratedNomorBast = async (): Promise<string> => {
     if (response.data && response.data.nomor_surat) {
       return response.data.nomor_surat;
     }
-  } catch (e) {
+  } catch {
     console.warn('Gagal generate nomor dari backend, menggunakan nomor standar');
   }
   return generateNomorBast();
 };
 
-export const generateNomorBast = (jenis: 'Barang' | 'Kendaraan' = 'Barang'): string => {
+export const generateNomorBast = (): string => {
   const now = new Date();
   const tahun = now.getFullYear();
   const randNum = Math.floor(Math.random() * 900) + 100;

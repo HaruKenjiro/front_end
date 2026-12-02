@@ -1,13 +1,12 @@
 "use client";
 
+import type { UserAccount } from "@/types/user";
 import React, { useState } from "react";
 import AsetBarangView, { AsetBarangItem } from "./AsetBarangView";
 import AsetKendaraanView, { AsetKendaraanItem } from "./AsetKendaraanView";
 import SemuaInventarisView from "./SemuaInventarisView";
-import ImportKibModal from "./ImportKibModal";
 import { Layers, Boxes, Car } from "lucide-react";
 
-import { UserAccount } from "./LoginView";
 
 interface DataInventarisViewProps {
   currentUser?: UserAccount | null;
@@ -21,12 +20,6 @@ export default function DataInventarisView({
   importedKendaraan = [],
 }: DataInventarisViewProps) {
   const [subTab, setSubTab] = useState<"semua" | "barang" | "kendaraan">("semua");
-  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
-  const [refreshKey, setRefreshKey] = useState(0);
-
-  const handleImportSuccess = () => {
-    setRefreshKey((prev) => prev + 1);
-  };
 
   return (
     <div className="space-y-6">
@@ -74,32 +67,22 @@ export default function DataInventarisView({
       {/* RENDER VIEW BASED ON ACTIVE SUB-TAB */}
       {subTab === "semua" ? (
         <SemuaInventarisView
-          key={`semua-${refreshKey}`}
+          key="semua"
           currentUser={currentUser}
-          onOpenImportModal={() => setIsImportModalOpen(true)}
         />
       ) : subTab === "barang" ? (
         <AsetBarangView
-          key={`barang-${refreshKey}`}
+          key="barang"
           currentUser={currentUser}
           extraItems={importedBarang}
-          onOpenImportModal={() => setIsImportModalOpen(true)}
         />
       ) : (
         <AsetKendaraanView
-          key={`kendaraan-${refreshKey}`}
+          key="kendaraan"
           currentUser={currentUser}
           extraItems={importedKendaraan}
-          onOpenImportModal={() => setIsImportModalOpen(true)}
         />
       )}
-
-      {/* MODAL IMPORT EXCEL KIB (B) */}
-      <ImportKibModal
-        isOpen={isImportModalOpen}
-        onClose={() => setIsImportModalOpen(false)}
-        onSuccess={handleImportSuccess}
-      />
     </div>
   );
 }

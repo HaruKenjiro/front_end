@@ -1,5 +1,8 @@
 "use client";
 
+import { FilterSelect } from "@/components/ui/Select";
+import { isAdminRole, type UserAccount } from "@/types/user";
+import { getStoredUser } from "@/lib/session";
 import React, { useState, useEffect, useCallback } from "react";
 import {
   ClipboardCheck,
@@ -8,18 +11,13 @@ import {
   Search,
   RotateCcw,
   Printer,
-  FileDown,
   Pencil,
   Trash2,
-  ChevronDown,
   ChevronRight,
   CheckCircle2,
-  Clock,
   AlertCircle,
-  XCircle,
   Package,
   Car,
-  Hash,
   AlertTriangle,
   RefreshCw,
 } from "lucide-react";
@@ -31,38 +29,15 @@ import {
   updateAsetBarang,
   updateAsetKendaraan,
 } from "@/services/api";
-import { UserAccount } from "./LoginView";
 import BastFormModal from "./BastFormModal";
 import BastPrintModal from "./BastPrintModal";
+import type { BastAsetSource } from "./BastFormModal";
 
 interface BastViewProps {
   currentUser: UserAccount;
-  bastQuickData?: any; // data aset dari tombol cepat di tabel inventaris
+  bastQuickData?: BastAsetSource | null; // data aset dari tombol cepat di tabel inventaris
   onClearQuickData?: () => void;
 }
-
-const STATUS_CONFIG = {
-  Draft: {
-    label: "Draft",
-    color: "bg-amber-100 text-amber-700 border-amber-200",
-    icon: Clock,
-  },
-  Diserahkan: {
-    label: "Aktif / Diserahkan",
-    color: "bg-emerald-100 text-emerald-700 border-emerald-200",
-    icon: CheckCircle2,
-  },
-  Dikembalikan: {
-    label: "Dikembalikan",
-    color: "bg-blue-100 text-blue-700 border-blue-200",
-    icon: RotateCcw,
-  },
-  Dibatalkan: {
-    label: "Dibatalkan",
-    color: "bg-red-100 text-red-700 border-red-200",
-    icon: XCircle,
-  },
-} as const;
 
 const formatTanggal = (iso: string) => {
   if (!iso) return "-";
@@ -202,12 +177,9 @@ function ActionBtn({
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 export default function BastView({ currentUser, bastQuickData, onClearQuickData }: BastViewProps) {
-  const activeRole =
-    currentUser?.role ||
-    (typeof window !== "undefined"
-      ? JSON.parse(sessionStorage.getItem("inventaris_current_user") || "{}")?.role
-      : "Petugas");
-  const isAdmin = activeRole === "Admin" || activeRole === "Super Admin";
+  // Role dari props, fallback ke sesi tersimpan
+  const activeRole = currentUser?.role ?? getStoredUser()?.role;
+  const isAdmin = isAdminRole(activeRole);
 
   const [bastList, setBastList] = useState<SuratBast[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -217,7 +189,7 @@ export default function BastView({ currentUser, bastQuickData, onClearQuickData 
   const [showPrintModal, setShowPrintModal] = useState(false);
   const [editingBast, setEditingBast] = useState<SuratBast | null>(null);
   const [printingBast, setPrintingBast] = useState<SuratBast | null>(null);
-  const [quickItemData, setQuickItemData] = useState<any>(null);
+  const [quickItemData, setQuickItemData] = useState<BastAsetSource | null>(null);
   const [toast, setToast] = useState<{ msg: string; type: "success" | "error" } | null>(null);
   const [expandedRow, setExpandedRow] = useState<string | null>(null);
 
@@ -509,17 +481,12 @@ export default function BastView({ currentUser, bastQuickData, onClearQuickData 
             />
           </div>
           <div className="flex items-center gap-2">
-            <select
+            <FilterSelect
               value={filterStatus}
-              onChange={(e) => setFilterStatus(e.target.value)}
-              className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 shadow-2xs transition cursor-pointer"
-            >
-              <option value="semua">Semua Status</option>
-              <option value="Draft">Draft</option>
-              <option value="Diserahkan">Aktif / Diserahkan</option>
-              <option value="Dikembalikan">Dikembalikan</option>
-              <option value="Dibatalkan">Dibatalkan</option>
-            </select>
+              onChange={(val) => setFilterStatus(val)}
+              defaultLabel="Semua Status"
+              options={[{ label: "Draft", value: "Draft" }, { label: "Aktif / Diserahkan", value: "Diserahkan" }, { label: "Dikembalikan", value: "Dikembalikan" }, { label: "Dibatalkan", value: "Dibatalkan" }]}
+            />
             <button
               onClick={() => { setSearch(""); setFilterStatus("semua"); }}
               className="p-2 bg-white border border-slate-200 rounded-xl text-slate-500 hover:text-slate-800 hover:bg-slate-50 transition shadow-2xs cursor-pointer flex items-center justify-center"

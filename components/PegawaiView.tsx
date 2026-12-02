@@ -1,6 +1,11 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import { extractList } from "@/lib/apiData";
+import { mergeRoomNames } from "@/lib/ruangan";
+import { ComboboxInput, FilterSelect } from "@/components/ui/Select";
+import { todayLocal } from "@/lib/date";
+import type { UserAccount } from "@/types/user";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   Users,
   Plus,
@@ -12,42 +17,23 @@ import {
   AlertCircle,
   X,
   Save,
-  AlertTriangle,
   FileSpreadsheet,
-  Upload,
-  Download,
-  Eye,
 } from "lucide-react";
-import * as XLSX from "xlsx";
 import {
   PegawaiItem,
   fetchPegawai,
   createPegawai,
   updatePegawai,
   deletePegawai,
+  fetchRuangan,
+  getApiErrorMessage,
 } from "@/services/api";
 import { exportToExcel } from "@/services/excelExportHelper";
-import { UserAccount } from "./LoginView";
 
 interface PegawaiViewProps {
   currentUser: UserAccount;
 }
 
-const PRESET_RUANGAN = [
-  "Ruang Kepala Dinas",
-  "Ruang Sekretaris",
-  "Ruang Staf Kepala Dinas",
-  "Ruang Kasubag Keuangan & Staf",
-  "Ruang Kasubag TU Umum",
-  "Ruang Staf TU Umum",
-  "Ruang TU. Kepegawaian",
-  "Ruang Perencanaan dan Program",
-  "Ruang Server",
-  "Ruang Tunggu Tamu",
-  "Ruang Darma Wanita",
-  "Koprasi Disnakertran",
-  "Lobi",
-];
 
 const PRESET_JABATAN = [
   "Kepala Dinas",
@@ -70,6 +56,8 @@ export default function PegawaiView({ currentUser }: PegawaiViewProps) {
   const [isLoading, setIsLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [filterRuangan, setFilterRuangan] = useState("semua");
+  // Daftar ruangan dari menu Ruangan (untuk filter & isian form)
+  const [ruanganNames, setRuanganNames] = useState<string[]>([]);
 
   // Modal State - Add/Edit
   const [showModal, setShowModal] = useState(false);
@@ -115,17 +103,12 @@ export default function PegawaiView({ currentUser }: PegawaiViewProps) {
     setTimeout(() => setToast(null), 4000);
   };
 
-  // --- IMPORT EXCEL STATE ---
-  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
-  const [importFileName, setImportFileName] = useState("");
-  const [importParsing, setImportParsing] = useState(false);
-  const [importSubmitting, setImportSubmitting] = useState(false);
-  const [importPreviewData, setImportPreviewData] = useState<Partial<PegawaiItem>[]>([]);
-  const [importErrors, setImportErrors] = useState<string[]>([]);
-  const importFileRef = useRef<HTMLInputElement>(null);
 
   const loadData = useCallback(async () => {
     setIsLoading(true);
+    fetchRuangan()
+      .then((res) => setRuanganNames(extractList<{ nama_ruangan: string }>(res).map((r) => r.nama_ruangan)))
+      .catch(() => undefined);
     try {
       const res = await fetchPegawai({
         search,
@@ -202,9 +185,8 @@ export default function PegawaiView({ currentUser }: PegawaiViewProps) {
       }
       setShowModal(false);
       loadData();
-    } catch (err: any) {
-      const msg = err?.response?.data?.message || err?.message || "Gagal menyimpan data pegawai";
-      showToast(msg, "error");
+    } catch (err) {
+      showToast(getApiErrorMessage(err, "Gagal menyimpan data pegawai"), "error");
     } finally {
       setIsSaving(false);
     }
@@ -217,9 +199,8 @@ export default function PegawaiView({ currentUser }: PegawaiViewProps) {
       showToast(`Data pegawai "${deleteModal.item.nama_pegawai}" berhasil dihapus.`);
       setDeleteModal({ open: false, item: null });
       loadData();
-    } catch (err: any) {
-      const msg = err?.response?.data?.message || "Gagal menghapus pegawai";
-      showToast(msg, "error");
+    } catch (err) {
+      showToast(getApiErrorMessage(err, "Gagal menghapus pegawai"), "error");
     }
   };
 
@@ -256,7 +237,7 @@ export default function PegawaiView({ currentUser }: PegawaiViewProps) {
       pgw.ket || "-",
     ]);
 
-    const dateStr = new Date().toISOString().split("T")[0];
+    const dateStr = todayLocal();
     exportToExcel({
       filename: `Data_Pegawai_${dateStr}`,
       sheetName: "Data Pegawai",
@@ -267,194 +248,7 @@ export default function PegawaiView({ currentUser }: PegawaiViewProps) {
     showToast(`Berhasil mengunduh ${pegawaiList.length} data pegawai ke Excel (.xlsx)!`);
   };
 
-  // --- DOWNLOAD TEMPLATE ---
-  const handleDownloadTemplate = () => {
-    const templateRows: (string | number)[][] = [
-      ["PGW-001", "NAMA LENGKAP S.Pd", "Kepala Dinas", "197203051998111001", "6371021208750002", "Pembina Utama Muda (IV/c)", "Ruang Kepala Dinas", "0812500112", ""],
-      ["PGW-002", "Contoh Pegawai S.Kom", "Pranata Komputer / IT", "198809202011011005", "6371042009880004", "Penata Muda Tingkat I (III/b)", "Ruang Perencanaan dan Program", "0852490011", "Staf IT"],
-    ];
 
-    exportToExcel({
-      filename: "Template_Import_Data_Pegawai",
-      sheetName: "Template Pegawai",
-      headers: [
-        "KODE PEGAWAI",
-        "NAMA PEGAWAI",
-        "JABATAN",
-        "NIP",
-        "NIK",
-        "PANGKAT / GOLONGAN",
-        "RUANGAN / UNIT",
-        "KONTAK (NO. HP)",
-        "KETERANGAN",
-      ],
-      rows: templateRows,
-    });
-
-    showToast("Template Excel berhasil diunduh!");
-  };
-
-  // --- IMPORT EXCEL: parse file ---
-  const handleImportFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const ext = file.name.split(".").pop()?.toLowerCase();
-    if (ext !== "xlsx" && ext !== "xls" && ext !== "csv") {
-      showToast("Format file tidak didukung. Gunakan file .xlsx, .xls, atau .csv", "error");
-      return;
-    }
-
-    setImportFileName(file.name);
-    setImportParsing(true);
-    setImportErrors([]);
-    setImportPreviewData([]);
-
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      try {
-        const data = new Uint8Array(evt.target?.result as ArrayBuffer);
-        const workbook = XLSX.read(data, { type: "array" });
-        const sheetName = workbook.SheetNames[0];
-        const sheet = workbook.Sheets[sheetName];
-
-        const allRows: any[][] = XLSX.utils.sheet_to_json(sheet, {
-          header: 1,
-          defval: "",
-        });
-
-        if (!allRows || allRows.length === 0) {
-          setImportErrors(["File Excel kosong atau tidak ada data."]);
-          setImportParsing(false);
-          return;
-        }
-
-        // Find header row
-        let headerRowIdx = -1;
-        const colMap: Record<string, number> = {
-          kode_pegawai: -1,
-          nama_pegawai: -1,
-          jabatan: -1,
-          nip: -1,
-          nik: -1,
-          pangkat: -1,
-          ruangan: -1,
-          no_hp: -1,
-          ket: -1,
-        };
-
-        for (let r = 0; r < Math.min(allRows.length, 10); r++) {
-          const row = allRows[r];
-          const cols = row.map((c: any) => String(c ?? "").trim().toLowerCase());
-          const hasNama = cols.some((c: string) => c.includes("nama"));
-          if (hasNama) {
-            headerRowIdx = r;
-            cols.forEach((c: string, idx: number) => {
-              if (c.includes("kode") && c.includes("pegawai")) colMap.kode_pegawai = idx;
-              else if (c.includes("kode")) colMap.kode_pegawai = idx;
-              else if (c.includes("nama")) colMap.nama_pegawai = idx;
-              else if (c.includes("jabatan")) colMap.jabatan = idx;
-              else if (c === "nip" || (c.includes("nip") && !c.includes("nik"))) colMap.nip = idx;
-              else if (c.includes("nik") || c.includes("ktp")) colMap.nik = idx;
-              else if (c.includes("pangkat") || c.includes("golongan")) colMap.pangkat = idx;
-              else if (c.includes("ruangan") || c.includes("unit") || c.includes("divisi")) colMap.ruangan = idx;
-              else if (c.includes("kontak") || c.includes("no. hp") || c.includes("no_hp") || (c.includes("hp") && !c.includes("no")) || c.includes("telp") || c.includes("telepon")) colMap.no_hp = idx;
-              else if (c.includes("ket") || c.includes("catatan") || c.includes("keterangan")) colMap.ket = idx;
-            });
-            // Also map "kontak (no. hp)" style columns
-            cols.forEach((c: string, idx: number) => {
-              if ((c.includes("kontak") || c.includes("no. hp") || c.includes("no_hp") || c.includes("hp")) && colMap.no_hp === -1) colMap.no_hp = idx;
-            });
-            break;
-          }
-        }
-
-        if (headerRowIdx === -1 || colMap.nama_pegawai === -1) {
-          setImportErrors(["Tidak dapat mendeteksi kolom 'Nama Pegawai'. Pastikan file menggunakan template yang sesuai."]);
-          setImportParsing(false);
-          return;
-        }
-
-        const errors: string[] = [];
-        const parsed: Partial<PegawaiItem>[] = [];
-
-        for (let r = headerRowIdx + 1; r < allRows.length; r++) {
-          const row = allRows[r];
-          // Skip empty rows
-          const nonBlank = row.filter((c: any) => c !== "" && c !== null && c !== undefined);
-          if (nonBlank.length === 0) continue;
-
-          const nama = colMap.nama_pegawai !== -1 ? String(row[colMap.nama_pegawai] ?? "").trim() : "";
-          if (!nama || nama.toLowerCase() === "nama pegawai") continue;
-
-          const item: Partial<PegawaiItem> = {
-            kode_pegawai: colMap.kode_pegawai !== -1 ? String(row[colMap.kode_pegawai] ?? "").trim() : "",
-            nama_pegawai: nama,
-            jabatan: colMap.jabatan !== -1 ? String(row[colMap.jabatan] ?? "").trim() : "",
-            nip: colMap.nip !== -1 ? String(row[colMap.nip] ?? "").trim() : "",
-            nik: colMap.nik !== -1 ? String(row[colMap.nik] ?? "").trim() : "",
-            pangkat: colMap.pangkat !== -1 ? String(row[colMap.pangkat] ?? "").trim() : "",
-            ruangan: colMap.ruangan !== -1 ? String(row[colMap.ruangan] ?? "").trim() : "",
-            no_hp: colMap.no_hp !== -1 ? String(row[colMap.no_hp] ?? "").trim() : "",
-            ket: colMap.ket !== -1 ? String(row[colMap.ket] ?? "").trim() : "",
-          };
-
-          if (!item.nama_pegawai) {
-            errors.push(`Baris ${r + 1}: Nama Pegawai kosong.`);
-          }
-
-          parsed.push(item);
-        }
-
-        setImportPreviewData(parsed);
-        setImportErrors(errors);
-      } catch (err) {
-        setImportErrors(["Gagal membaca file Excel. Pastikan file tidak rusak dan formatnya benar."]);
-      } finally {
-        setImportParsing(false);
-      }
-    };
-    reader.readAsArrayBuffer(file);
-    e.target.value = "";
-  };
-
-  // --- IMPORT EXCEL: submit ---
-  const handleImportSubmit = async () => {
-    const validRows = importPreviewData.filter((r) => r.nama_pegawai?.trim());
-    if (validRows.length === 0) {
-      showToast("Tidak ada data valid untuk diimpor.", "error");
-      return;
-    }
-
-    setImportSubmitting(true);
-    let successCount = 0;
-    let failCount = 0;
-
-    for (const row of validRows) {
-      try {
-        await createPegawai(row);
-        successCount++;
-      } catch {
-        failCount++;
-      }
-    }
-
-    setImportSubmitting(false);
-
-    if (successCount > 0) {
-      showToast(
-        `${successCount} data pegawai berhasil diimpor${failCount > 0 ? `, ${failCount} gagal` : ""}!`
-      );
-    } else {
-      showToast("Semua data gagal diimpor. Periksa kembali data Anda.", "error");
-    }
-
-    setIsImportModalOpen(false);
-    setImportPreviewData([]);
-    setImportErrors([]);
-    setImportFileName("");
-    loadData();
-  };
 
   const uniqueRuangan = Array.from(
     new Set(pegawaiList.map((p) => p.ruangan).filter(Boolean))
@@ -525,20 +319,7 @@ export default function PegawaiView({ currentUser }: PegawaiViewProps) {
               <span>Ekspor Excel</span>
             </button>
 
-            {/* Import Excel */}
-            <button
-              onClick={() => {
-                setIsImportModalOpen(true);
-                setImportPreviewData([]);
-                setImportErrors([]);
-                setImportFileName("");
-              }}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-2 shadow-2xs transition-colors cursor-pointer"
-              title="Import data pegawai dari file Excel (.xlsx)"
-            >
-              <Upload className="w-4 h-4 text-blue-600" />
-              <span>Import Excel</span>
-            </button>
+
 
             {/* Tambah Pegawai */}
             <button
@@ -567,18 +348,14 @@ export default function PegawaiView({ currentUser }: PegawaiViewProps) {
             />
           </div>
           <div className="flex items-center gap-2">
-            <select
+            <FilterSelect
               value={filterRuangan}
-              onChange={(e) => setFilterRuangan(e.target.value)}
-              className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 shadow-2xs transition cursor-pointer"
-            >
-              <option value="semua">Semua Ruangan / Unit</option>
-              {PRESET_RUANGAN.map((r) => (
-                <option key={r} value={r}>
-                  {r}
-                </option>
-              ))}
-            </select>
+              onChange={(val) => setFilterRuangan(val)}
+              defaultLabel="Semua Ruangan / Unit"
+              options={mergeRoomNames(ruanganNames, [filterRuangan === "semua" ? "" : filterRuangan]).map((r) => ({ label: r, value: r }))}
+              searchable
+              searchPlaceholder="Cari ruangan..."
+            />
             <button
               onClick={() => {
                 setSearch("");
@@ -635,7 +412,7 @@ export default function PegawaiView({ currentUser }: PegawaiViewProps) {
                         </div>
                         <div className="text-xs text-slate-500 max-w-xs mx-auto leading-relaxed">
                           {isAdmin
-                            ? "Klik \"Tambah Pegawai\" atau \"Import Excel\" untuk menambahkan data pegawai."
+                            ? "Klik \"Tambah Pegawai\" untuk menambahkan data pegawai."
                             : "Belum ada data pegawai yang terdaftar."}
                         </div>
                         {(search || filterRuangan !== "semua") && (
@@ -909,19 +686,12 @@ export default function PegawaiView({ currentUser }: PegawaiViewProps) {
                 <label className="block text-[11px] font-bold text-slate-500 mb-1 uppercase tracking-wider">
                   Ruangan / Unit Kerja
                 </label>
-                <input
-                  type="text"
-                  list="ruangan-suggestions"
+                <ComboboxInput
                   value={formData.ruangan}
-                  onChange={(e) => setFormData({ ...formData, ruangan: e.target.value })}
+                  onChange={(val) => setFormData({ ...formData, ruangan: val })}
+                  options={ruanganNames}
                   placeholder="Pilih atau ketik ruangan..."
-                  className="w-full px-3.5 py-2 text-xs border border-slate-200 rounded-xl bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-300"
                 />
-                <datalist id="ruangan-suggestions">
-                  {PRESET_RUANGAN.map((r) => (
-                    <option key={r} value={r} />
-                  ))}
-                </datalist>
               </div>
 
               <div>
@@ -1008,216 +778,8 @@ export default function PegawaiView({ currentUser }: PegawaiViewProps) {
         </div>
       )}
 
-      {/* ============================================
-          MODAL: IMPORT EXCEL
-          ============================================ */}
-      {isImportModalOpen && (
-        <div
-          className="fixed inset-0 z-[700] bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !importSubmitting) {
-              setIsImportModalOpen(false);
-            }
-          }}
-        >
-          <div
-            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh]"
-            style={{ animation: "modalPop 0.2s cubic-bezier(0.34,1.56,0.64,1)" }}
-          >
-            {/* Modal Header */}
-            <div className="p-5 border-b border-slate-200 flex items-center justify-between shrink-0 bg-gradient-to-r from-blue-50 to-white">
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-blue-100 text-blue-600 flex items-center justify-center">
-                  <Upload className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">Import Data Pegawai dari Excel</h3>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
-                    Upload file .xlsx / .xls / .csv — pratinjau data sebelum disimpan
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => {
-                  if (!importSubmitting) setIsImportModalOpen(false);
-                }}
-                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
 
-            {/* Modal Body */}
-            <div className="p-5 overflow-y-auto flex-1 space-y-4">
-              {/* Upload Area */}
-              <div>
-                <label className="block text-[11px] font-bold text-slate-500 mb-2 uppercase tracking-wider">
-                  Pilih File Excel
-                </label>
-                <div
-                  className="border-2 border-dashed border-slate-300 rounded-xl p-6 text-center cursor-pointer hover:border-blue-400 hover:bg-blue-50/30 transition-colors"
-                  onClick={() => importFileRef.current?.click()}
-                >
-                  <input
-                    ref={importFileRef}
-                    type="file"
-                    accept=".xlsx,.xls,.csv"
-                    onChange={handleImportFileChange}
-                    className="hidden"
-                  />
-                  {importParsing ? (
-                    <div className="flex flex-col items-center gap-2.5">
-                      <div className="w-8 h-8 border-3 border-slate-700 border-t-transparent rounded-full animate-spin" />
-                      <span className="text-xs font-semibold text-slate-600">Membaca file Excel...</span>
-                    </div>
-                  ) : importFileName ? (
-                    <div className="flex flex-col items-center gap-2">
-                      <FileSpreadsheet className="w-8 h-8 text-emerald-600" />
-                      <span className="text-xs font-bold text-slate-700">{importFileName}</span>
-                      <span className="text-[11px] text-blue-500 font-medium">Klik untuk ganti file</span>
-                    </div>
-                  ) : (
-                    <div className="flex flex-col items-center gap-2">
-                      <Upload className="w-8 h-8 text-slate-400" />
-                      <span className="text-sm font-bold text-slate-600">Klik untuk pilih file</span>
-                      <span className="text-xs text-slate-400">
-                        Mendukung format <strong>.xlsx</strong>, <strong>.xls</strong>, dan <strong>.csv</strong>
-                      </span>
-                    </div>
-                  )}
-                </div>
-              </div>
 
-              {/* Download Template */}
-              <div className="p-3.5 bg-amber-50 rounded-xl border border-amber-200 flex items-center justify-between gap-3">
-                <div>
-                  <p className="text-xs font-semibold text-amber-800">Belum punya template?</p>
-                  <p className="text-[11px] text-amber-600 mt-0.5">
-                    Unduh format Excel yang sudah sesuai agar data dapat diimpor dengan benar.
-                  </p>
-                </div>
-                <button
-                  onClick={handleDownloadTemplate}
-                  className="shrink-0 px-3 py-1.5 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-lg text-xs font-bold text-amber-800 flex items-center gap-1.5 transition-colors cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5 text-amber-600" />
-                  Unduh Template
-                </button>
-              </div>
-
-              {/* Errors */}
-              {importErrors.length > 0 && (
-                <div className="p-3.5 bg-red-50 rounded-xl border border-red-200">
-                  <div className="flex items-center gap-2 mb-2">
-                    <AlertTriangle className="w-4 h-4 text-red-500 shrink-0" />
-                    <span className="text-xs font-bold text-red-700">
-                      {importErrors.length} peringatan ditemukan
-                    </span>
-                  </div>
-                  <ul className="space-y-0.5">
-                    {importErrors.slice(0, 5).map((err, i) => (
-                      <li key={i} className="text-[11px] text-red-600">• {err}</li>
-                    ))}
-                    {importErrors.length > 5 && (
-                      <li className="text-[11px] text-red-400">
-                        ... dan {importErrors.length - 5} peringatan lainnya
-                      </li>
-                    )}
-                  </ul>
-                </div>
-              )}
-
-              {/* Preview Table */}
-              {importPreviewData.length > 0 && (
-                <div>
-                  <div className="flex items-center gap-2 mb-2">
-                    <Eye className="w-4 h-4 text-slate-500" />
-                    <span className="text-xs font-bold text-slate-700">
-                      Pratinjau Data ({importPreviewData.length} baris)
-                    </span>
-                  </div>
-                  <div className="overflow-x-auto rounded-xl border border-slate-200 max-h-64">
-                    <table className="w-full text-xs whitespace-nowrap border-collapse">
-                      <thead className="bg-slate-100 text-slate-700 font-bold sticky top-0">
-                        <tr>
-                          <th className="py-2 px-3 text-center border-r border-slate-200 w-8">No</th>
-                          <th className="py-2 px-3 text-left border-r border-slate-200">Kode</th>
-                          <th className="py-2 px-3 text-left border-r border-slate-200">Nama Pegawai</th>
-                          <th className="py-2 px-3 text-left border-r border-slate-200">Jabatan</th>
-                          <th className="py-2 px-3 text-center border-r border-slate-200">NIP</th>
-                          <th className="py-2 px-3 text-left border-r border-slate-200">Ruangan</th>
-                          <th className="py-2 px-3 text-center">Kontak</th>
-                        </tr>
-                      </thead>
-                      <tbody className="bg-white divide-y divide-slate-100">
-                        {importPreviewData.map((row, idx) => (
-                          <tr key={idx} className="hover:bg-slate-50">
-                            <td className="py-2 px-3 text-center border-r border-slate-100 text-slate-500">{idx + 1}</td>
-                            <td className="py-2 px-3 border-r border-slate-100 font-mono text-slate-600">{row.kode_pegawai || "-"}</td>
-                            <td className="py-2 px-3 border-r border-slate-100 font-bold text-slate-800">{row.nama_pegawai}</td>
-                            <td className="py-2 px-3 border-r border-slate-100 text-slate-600">{row.jabatan || "-"}</td>
-                            <td className="py-2 px-3 border-r border-slate-100 text-center text-slate-600 tabular-nums">{row.nip || "-"}</td>
-                            <td className="py-2 px-3 border-r border-slate-100 text-slate-600">{row.ruangan || "-"}</td>
-                            <td className="py-2 px-3 text-center text-slate-600 tabular-nums">{row.no_hp || "-"}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Modal Footer */}
-            <div className="p-5 border-t border-slate-200 bg-slate-50/50 flex items-center justify-between gap-3 shrink-0">
-              <div className="text-xs text-slate-500">
-                {importPreviewData.length > 0 ? (
-                  <span>
-                    <span className="font-bold text-slate-700">
-                      {importPreviewData.filter((r) => r.nama_pegawai?.trim()).length}
-                    </span>{" "}
-                    data siap diimpor
-                  </span>
-                ) : (
-                  <span>Upload file Excel terlebih dahulu</span>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => {
-                    if (!importSubmitting) setIsImportModalOpen(false);
-                  }}
-                  className="px-4 py-2 text-xs font-bold text-slate-600 border border-slate-200 rounded-xl hover:bg-slate-100 transition cursor-pointer"
-                  disabled={importSubmitting}
-                >
-                  Batal
-                </button>
-                <button
-                  onClick={handleImportSubmit}
-                  disabled={
-                    importPreviewData.filter((r) => r.nama_pegawai?.trim()).length === 0 ||
-                    importParsing ||
-                    importSubmitting
-                  }
-                  className="px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
-                >
-                  {importSubmitting ? (
-                    <>
-                      <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                      Mengimpor...
-                    </>
-                  ) : (
-                    <>
-                      <Save className="w-3.5 h-3.5" />
-                      Simpan {importPreviewData.filter((r) => r.nama_pegawai?.trim()).length} Data
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
       <style jsx>{`
         @keyframes modalPop {

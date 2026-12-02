@@ -8,28 +8,18 @@ import {
   EyeOff,
   AlertCircle,
 } from "lucide-react";
-import { loginUser } from "@/services/api";
-import { TabType } from "./Sidebar";
-
-export type UserRole = "Super Admin" | "Admin" | "Petugas";
-
-export interface UserAccount {
-  id: string;
-  nama: string;
-  email: string;
-  role: UserRole;
-  modulAkses?: TabType[] | null;
-  passwordHash: string; // stored for local demo validation
-}
+import { getApiErrorMessage, loginUser } from "@/services/api";
+import { saveSession } from "@/lib/session";
+import { mapApiUser, type UserAccount } from "@/types/user";
 
 interface LoginViewProps {
-  accounts: UserAccount[];
   onLoginSuccess: (user: UserAccount) => void;
 }
 
-export default function LoginView({ accounts, onLoginSuccess }: LoginViewProps) {
+export default function LoginView({ onLoginSuccess }: LoginViewProps) {
   const [email, setEmail] = useState<string>("");
   const [password, setPassword] = useState<string>("");
+  const [rememberMe, setRememberMe] = useState<boolean>(true);
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
@@ -56,48 +46,28 @@ export default function LoginView({ accounts, onLoginSuccess }: LoginViewProps) 
     try {
       const res = await loginUser(email.trim(), password);
 
-      if (res && res.success && res.data) {
-        const token = res.data.token;
-        const apiUser = res.data.user;
-
-        sessionStorage.setItem("inventaris_token", token);
-        localStorage.setItem("inventaris_token", token);
-
-        const userAccount: UserAccount = {
-          id: apiUser.id_user || apiUser.id || "USR-001",
-          nama: apiUser.nama,
-          email: apiUser.email,
-          role: apiUser.role,
-          modulAkses: apiUser.modul_akses || null,
-          passwordHash: "",
-        };
-
-        sessionStorage.setItem("inventaris_current_user", JSON.stringify(userAccount));
+      if (res.success && res.data) {
+        const user = mapApiUser(res.data.user);
+        saveSession(res.data.token, user, rememberMe);
         setIsLoading(false);
-        onLoginSuccess(userAccount);
+        onLoginSuccess(user);
         return;
       }
+      setIsLoading(false);
+      setErrorMessage(res.message || "Login gagal. Silakan coba lagi.");
     } catch (err: unknown) {
-      console.warn("API Login failed, trying local fallback", err);
-      const apiErrorMsg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
-
-      // Fallback to local accounts check if offline or mock
-      const matchedUser = accounts.find(
-        (acc) =>
-          acc.email.toLowerCase() === email.trim().toLowerCase() &&
-          acc.passwordHash === password
-      );
-
-      if (matchedUser) {
-        setIsLoading(false);
-        onLoginSuccess(matchedUser);
-        return;
-      }
+      const status = (err as { response?: { status?: number } })?.response?.status;
 
       setIsLoading(false);
-      setErrorMessage(
-        apiErrorMsg || "Email atau kata sandi yang Anda masukkan salah. Silakan periksa kembali."
-      );
+      if (!status) {
+        setErrorMessage("Tidak dapat terhubung ke server. Pastikan backend berjalan.");
+      } else if (status === 401) {
+        setErrorMessage("Email atau kata sandi yang Anda masukkan salah. Silakan periksa kembali.");
+      } else if (status === 429) {
+        setErrorMessage("Terlalu banyak percobaan login. Tunggu 1 menit lalu coba lagi.");
+      } else {
+        setErrorMessage(getApiErrorMessage(err, "Terjadi kesalahan pada server. Silakan coba lagi."));
+      }
     }
   };
 
@@ -125,13 +95,13 @@ export default function LoginView({ accounts, onLoginSuccess }: LoginViewProps) 
             </h1>
 
             <p className="text-sm text-blue-100 leading-relaxed max-w-[240px]">
-              Sistem Tata Kelola Inventaris, Armada &amp; Alur Pengadaan Aset Terpadu Berbasis Enterprise.
+              Sistem informasi pengelolaan inventaris, kendaraan dinas, dan pengadaan aset.
             </p>
           </div>
 
-          {/* BOTTOM: Version info */}
+          {/* BOTTOM: Instansi */}
           <div className="text-[11px] text-blue-200 mt-8">
-            v2.4.0-Enterprise
+            Dinas Tenaga Kerja dan Transmigrasi Provinsi Kalimantan Selatan
           </div>
         </div>
 
@@ -228,7 +198,8 @@ export default function LoginView({ accounts, onLoginSuccess }: LoginViewProps) 
                   type="checkbox"
                   id="remember"
                   className="w-4 h-4 rounded text-blue-600 border-slate-300 focus:ring-blue-500 cursor-pointer"
-                  defaultChecked
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
                 />
                 <label
                   htmlFor="remember"

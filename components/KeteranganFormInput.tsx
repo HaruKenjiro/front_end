@@ -5,7 +5,6 @@ import {
   Camera,
   Plus,
   Trash2,
-  Image as ImageIcon,
   Link as LinkIcon,
   Loader2,
   Eye,

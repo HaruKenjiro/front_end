@@ -108,5 +108,4 @@ export const persediaanService = {
   },
 };
 
-export const mutasiService = persediaanService;
 export default persediaanService;

@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
-import { UserAccount, UserRole } from "./LoginView";
-import { TabType } from "./Sidebar";
-import { fetchUsers, createUser, updateUser, deleteUser } from "@/services/api";
-import { Eye, EyeOff, ChevronDown, Pencil, Trash2, AlertTriangle } from "lucide-react";
+import { FormSelect } from "@/components/ui/Select";
+import { mapApiUser, type TabType, type UserAccount, type UserRole } from "@/types/user";
+import React, { useState, useEffect } from "react";
+import { useSubmitGuard } from "@/lib/useSubmitGuard";
+import { createUser, deleteUser, fetchUsers, getApiErrorMessage, updateUser } from "@/services/api";
+import { Eye, EyeOff, Pencil, Trash2, AlertTriangle } from "lucide-react";
 
 export const AVAILABLE_MODULES: {
   id: TabType;
@@ -28,13 +29,13 @@ export const AVAILABLE_MODULES: {
   },
   {
     id: "aset-tidak-terpakai",
-    label: "Aset Tidak Terpakai",
+    label: "Aset Non-Aktif",
     description: "Daftar aset usang, rusak, atau dilelang",
   },
   {
     id: "surat-bast",
-    label: "Surat BAST",
-    description: "Berita acara serah terima aset",
+    label: "Berita Acara (BAST)",
+    description: "Berita acara serah terima penggunaan aset",
   },
   {
     id: "pegawai",
@@ -49,128 +50,14 @@ const ROLE_OPTIONS: { label: string; value: UserRole }[] = [
   { label: "Super Admin", value: "Super Admin" },
 ];
 
-function RoleSelectDropdown({
-  value,
-  onChange,
-  options,
-}: {
-  value: UserRole;
-  onChange: (val: UserRole) => void;
-  options: { label: string; value: UserRole }[];
-}) {
-  const [isOpen, setIsOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  const selectedOpt = options.find((o) => o.value === value) || options[0];
-
-  return (
-    <div ref={containerRef} className="relative w-full">
-      <button
-        type="button"
-        onClick={() => setIsOpen((prev) => !prev)}
-        className="w-full px-3.5 py-2 bg-white border border-slate-300 hover:border-slate-400 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 cursor-pointer transition-all flex items-center justify-between shadow-2xs"
-      >
-        <span className="truncate">{selectedOpt.label}</span>
-        <ChevronDown
-          className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-200 ${
-            isOpen ? "rotate-180" : ""
-          }`}
-        />
-      </button>
-
-      {isOpen && (
-        <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl z-50 p-1.5 animate-in fade-in zoom-in-95 duration-100">
-          <div className="space-y-0.5">
-            {options.map((opt) => {
-              const isSelected = opt.value === value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => {
-                    onChange(opt.value);
-                    setIsOpen(false);
-                  }}
-                  className={`w-full text-left px-3 py-2 rounded-lg text-xs font-semibold transition-colors flex items-center justify-between cursor-pointer ${
-                    isSelected
-                      ? "bg-blue-50 text-blue-700 font-bold"
-                      : "text-slate-700 hover:bg-slate-50"
-                  }`}
-                >
-                  <span className="truncate">{opt.label}</span>
-                  {isSelected && (
-                    <span className="text-blue-600 font-bold text-xs">✓</span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
 
 interface KelolaAkunViewProps {
   currentUser: UserAccount;
-  accounts: UserAccount[];
-  onAddAccount: (newAcc: UserAccount) => void;
-  onUpdateAccount?: (updatedAcc: UserAccount) => void;
-  onDeleteAccount: (id: string) => void;
+  /** Dipanggil saat akun yang sedang login ikut diubah (role / modul akses). */
+  onUpdateCurrentUser?: (updatedUser: UserAccount) => void;
 }
 
-const LOCAL_STORAGE_PASSWORDS_KEY = "invenflow_user_passwords";
-
-const getSavedPasswordsMap = (): Record<string, string> => {
-  if (typeof window === "undefined") return {};
-  try {
-    const raw = localStorage.getItem(LOCAL_STORAGE_PASSWORDS_KEY);
-    const parsed = raw ? JSON.parse(raw) : {};
-    return {
-      "admin@inventaris.com": "admin123",
-      "admin@inventaris.go.id": "admin123",
-      "petugas@inventaris.com": "petugas123",
-      "budi@inventaris.go.id": "petugas123",
-      ...parsed,
-    };
-  } catch {
-    return {
-      "admin@inventaris.com": "admin123",
-      "admin@inventaris.go.id": "admin123",
-      "petugas@inventaris.com": "petugas123",
-      "budi@inventaris.go.id": "petugas123",
-    };
-  }
-};
-
-const saveUserPassword = (email: string, pass: string) => {
-  if (typeof window === "undefined") return;
-  try {
-    const current = getSavedPasswordsMap();
-    current[email.toLowerCase().trim()] = pass;
-    localStorage.setItem(LOCAL_STORAGE_PASSWORDS_KEY, JSON.stringify(current));
-  } catch (e) {
-    console.warn("Failed to persist password locally", e);
-  }
-};
-
-export default function KelolaAkunView({
-  currentUser,
-  accounts,
-  onAddAccount,
-  onUpdateAccount,
-  onDeleteAccount,
-}: KelolaAkunViewProps) {
+export default function KelolaAkunView({ currentUser, onUpdateCurrentUser }: KelolaAkunViewProps) {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [isCreateModalOpen, setIsCreateModalOpen] = useState<boolean>(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState<boolean>(false);
@@ -178,15 +65,12 @@ export default function KelolaAkunView({
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // Accounts state
-  const [userList, setUserList] = useState<UserAccount[]>(accounts);
+  const [userList, setUserList] = useState<UserAccount[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   // Delete modal state
   const [deleteTarget, setDeleteTarget] = useState<UserAccount | null>(null);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
-
-  // Password visibility state per user in table
-  const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
 
   // Form password visibility in modal
   const [showFormPassword, setShowFormPassword] = useState<boolean>(false);
@@ -212,41 +96,12 @@ export default function KelolaAkunView({
   const loadUsersFromApi = async () => {
     setIsLoading(true);
     try {
-      const savedPassMap = getSavedPasswordsMap();
       const res = await fetchUsers(searchQuery);
-      if (res && res.success && Array.isArray(res.data)) {
-        const mapped: UserAccount[] = res.data.map((u: any) => {
-          const userEmail = (u.email || "").toLowerCase().trim();
-          const foundPass =
-            savedPassMap[userEmail] ||
-            u.password ||
-            u.password_plain ||
-            accounts.find((a) => a.email.toLowerCase() === userEmail)?.passwordHash ||
-            (u.role === "Super Admin" || u.role === "Admin" ? "admin123" : "petugas123");
-
-          let parsedModul = u.modul_akses;
-          if (typeof parsedModul === "string") {
-            try {
-              parsedModul = JSON.parse(parsedModul);
-            } catch {
-              parsedModul = null;
-            }
-          }
-
-          return {
-            id: u.id_user || u.id,
-            nama: u.nama || userEmail.split("@")[0],
-            email: u.email,
-            role: (u.role as UserRole) || "Petugas",
-            modulAkses: Array.isArray(parsedModul) ? parsedModul : null,
-            passwordHash: foundPass,
-          };
-        });
-        setUserList(mapped);
+      if (res.success && Array.isArray(res.data)) {
+        setUserList(res.data.map(mapApiUser));
       }
     } catch (err) {
-      console.warn("Fetch users API error, using props", err);
-      setUserList(accounts);
+      showToast(getApiErrorMessage(err, "Gagal memuat daftar akun."));
     } finally {
       setIsLoading(false);
     }
@@ -310,7 +165,10 @@ export default function KelolaAkunView({
     }
   };
 
-  const handleCreateAccount = async (e: React.FormEvent) => {
+  // Cegah klik/submit ganda yang bisa membuat data dobel
+  const guardSubmit = useSubmitGuard();
+
+  const handleCreateAccount = guardSubmit(async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
 
@@ -348,32 +206,18 @@ export default function KelolaAkunView({
         modul_akses: finalModules,
       });
 
-      if (res && res.success) {
-        saveUserPassword(cleanEmail, plainPassword);
-
-        const createdUser: UserAccount = {
-          id: res.data.id_user || Date.now().toString(),
-          nama: res.data.nama || autoNama,
-          email: res.data.email || cleanEmail,
-          role: res.data.role || role,
-          modulAkses: res.data.modul_akses || finalModules,
-          passwordHash: plainPassword,
-        };
-
-        onAddAccount(createdUser);
+      if (res.success) {
         showToast(`Akun baru (${cleanEmail}) sebagai ${role} berhasil dibuat!`);
         setIsCreateModalOpen(false);
         loadUsersFromApi();
         return;
       }
     } catch (err: unknown) {
-      const apiErrorMsg = (err as { response?: { data?: { message?: string } } })?.response?.data
-        ?.message;
-      setFormError(apiErrorMsg || "Gagal membuat akun di server.");
+      setFormError(getApiErrorMessage(err, "Gagal membuat akun di server."));
     }
-  };
+  });
 
-  const handleUpdateAccount = async (e: React.FormEvent) => {
+  const handleUpdateAccount = guardSubmit(async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingUser) return;
     setEditFormError(null);
@@ -402,56 +246,30 @@ export default function KelolaAkunView({
 
       if (editPassword.trim()) {
         payload.password = editPassword.trim();
-        saveUserPassword(editingUser.email, editPassword.trim());
       }
 
       const res = await updateUser(editingUser.id, payload);
 
-      if (res && res.success) {
-        const updatedAcc: UserAccount = {
-          ...editingUser,
-          role: editRole,
-          modulAkses: finalModules,
-          passwordHash: editPassword.trim() || editingUser.passwordHash,
-        };
-
-        if (onUpdateAccount) {
-          onUpdateAccount(updatedAcc);
-        }
-
-        // If editing own session, update sessionStorage
-        if (editingUser.id === currentUser.id) {
-          sessionStorage.setItem("inventaris_current_user", JSON.stringify(updatedAcc));
-        }
-
+      if (res.success) {
+        onUpdateCurrentUser?.({ ...editingUser, role: editRole, modulAkses: finalModules });
         showToast(`Hak akses akun ${editingUser.email} berhasil diperbarui!`);
         setIsEditModalOpen(false);
         setEditingUser(null);
         loadUsersFromApi();
       }
     } catch (err: unknown) {
-      const apiErrorMsg = (err as { response?: { data?: { message?: string } } })?.response?.data
-        ?.message;
-      setEditFormError(apiErrorMsg || "Gagal memperbarui data akun.");
+      setEditFormError(getApiErrorMessage(err, "Gagal memperbarui data akun."));
     }
-  };
+  });
 
-  const handleDelete = async (id: string, targetEmail: string) => {
-    if (targetEmail === "admin@inventaris.com") {
-      alert("Akun Administrator Utama Super Admin tidak boleh dihapus.");
-      return;
-    }
-
+  const handleDelete = async (id: string) => {
     try {
       await deleteUser(id);
       showToast("Akun berhasil dihapus.");
-      onDeleteAccount(id);
       loadUsersFromApi();
     } catch (err: unknown) {
-      const apiMsg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
-      showToast(apiMsg || "Gagal menghapus akun.");
-      onDeleteAccount(id);
-      setUserList((prev) => prev.filter((acc) => acc.id !== id));
+      // Aturan hapus (akun sendiri / akun utama) dicek di server
+      showToast(getApiErrorMessage(err, "Gagal menghapus akun."));
     }
   };
 
@@ -459,15 +277,14 @@ export default function KelolaAkunView({
     if (!deleteTarget) return;
     setIsDeleting(true);
     try {
-      await handleDelete(deleteTarget.id, deleteTarget.email);
+      await handleDelete(deleteTarget.id);
     } finally {
       setIsDeleting(false);
       setDeleteTarget(null);
     }
   };
 
-  const displayAccounts = userList.length > 0 ? userList : accounts;
-  const filteredAccounts = displayAccounts.filter(
+  const filteredAccounts = userList.filter(
     (acc) =>
       acc.nama.toLowerCase().includes(searchQuery.toLowerCase()) ||
       acc.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -508,7 +325,7 @@ export default function KelolaAkunView({
     <div className="space-y-6 relative">
       {/* TOAST NOTIFICATION */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 bg-slate-900/95 backdrop-blur-sm text-white px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-2.5 text-xs font-semibold animate-in slide-in-from-bottom-5 border border-slate-800">
+        <div className="fixed bottom-6 right-6 z-[60] bg-slate-900/95 backdrop-blur-sm text-white px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-2.5 text-xs font-semibold animate-in slide-in-from-bottom-5 border border-slate-800">
           <span>{toastMessage}</span>
         </div>
       )}
@@ -562,7 +379,6 @@ export default function KelolaAkunView({
               <tr>
                 <th className="py-3 px-3.5 border-r border-slate-200 text-center w-12">No</th>
                 <th className="py-3 px-3.5 border-r border-slate-200 text-center">EMAIL / PENGGUNA</th>
-                <th className="py-3 px-3.5 border-r border-slate-200 text-center">KATA SANDI</th>
                 <th className="py-3 px-3.5 border-r border-slate-200 text-center">ROLE</th>
                 <th className="py-3 px-3.5 border-r border-slate-200 text-center">
                   HAK AKSES MODUL / FITUR
@@ -573,7 +389,7 @@ export default function KelolaAkunView({
             <tbody className="divide-y divide-slate-200 text-xs bg-white">
               {isLoading ? (
                 <tr>
-                  <td colSpan={6} className="py-16 text-center text-slate-500 bg-white">
+                  <td colSpan={5} className="py-16 text-center text-slate-500 bg-white">
                     <div className="flex flex-col items-center justify-center gap-2.5">
                       <div className="w-8 h-8 border-3 border-slate-700 border-t-transparent rounded-full animate-spin" />
                       <span className="text-xs font-semibold text-slate-600">
@@ -584,7 +400,7 @@ export default function KelolaAkunView({
                 </tr>
               ) : filteredAccounts.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-16 text-center text-slate-400 bg-white">
+                  <td colSpan={5} className="py-16 text-center text-slate-400 bg-white">
                     <div className="flex flex-col items-center justify-center gap-2">
                       <span className="text-sm font-semibold text-slate-700">
                         Tidak ada akun ditemukan
@@ -617,37 +433,6 @@ export default function KelolaAkunView({
                           Akun Anda
                         </span>
                       )}
-                    </div>
-                  </td>
-
-                  {/* KATA SANDI */}
-                  <td className="py-3.5 px-4 border-r border-slate-200 text-center whitespace-nowrap">
-                    <div className="flex items-center justify-center gap-2">
-                      <span className="text-[13px] font-semibold text-slate-900 tracking-wider">
-                        {visiblePasswords[acc.id]
-                          ? acc.passwordHash ||
-                            (acc.role === "Super Admin" || acc.role === "Admin"
-                              ? "admin123"
-                              : "petugas123")
-                          : "••••••••"}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setVisiblePasswords((prev) => ({
-                            ...prev,
-                            [acc.id]: !prev[acc.id],
-                          }))
-                        }
-                        className="text-slate-400 hover:text-slate-700 p-1 rounded hover:bg-slate-100 transition-colors cursor-pointer"
-                        title={visiblePasswords[acc.id] ? "Sembunyikan Kata Sandi" : "Lihat Kata Sandi"}
-                      >
-                        {visiblePasswords[acc.id] ? (
-                          <EyeOff className="w-3.5 h-3.5 text-blue-600" />
-                        ) : (
-                          <Eye className="w-3.5 h-3.5" />
-                        )}
-                      </button>
                     </div>
                   </td>
 
@@ -834,7 +619,7 @@ export default function KelolaAkunView({
                 <label className="block font-semibold text-slate-700 mb-1 text-xs">
                   Role Akun
                 </label>
-                <RoleSelectDropdown
+                <FormSelect
                   value={role}
                   onChange={(newRole) => setRole(newRole)}
                   options={ROLE_OPTIONS}
@@ -962,7 +747,7 @@ export default function KelolaAkunView({
                   <label className="block font-semibold text-slate-700 mb-1 text-xs">
                     Role Akun
                   </label>
-                  <RoleSelectDropdown
+                  <FormSelect
                     value={editRole}
                     onChange={(newRole) => setEditRole(newRole)}
                     options={ROLE_OPTIONS}

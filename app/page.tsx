@@ -1,286 +1,122 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import Sidebar, { TabType } from "@/components/Sidebar";
+import React, { useEffect, useState } from "react";
+import Sidebar from "@/components/Sidebar";
 import DataInventarisView from "@/components/DataInventarisView";
 import PerencanaanPembelianView from "@/components/PerencanaanView";
 import AsetTidakTerpakaiView from "@/components/AsetTidakTerpakaiView";
-import LoginView, { UserAccount } from "@/components/LoginView";
+import LoginView from "@/components/LoginView";
 import KelolaAkunView from "@/components/KelolaAkunView";
 import BastView from "@/components/BastView";
+import type { BastAsetSource } from "@/components/BastFormModal";
 import PegawaiView from "@/components/PegawaiView";
 import PersediaanView from "@/components/PersediaanView";
 import { AsetBarangItem } from "@/components/AsetBarangView";
 import { AsetKendaraanItem } from "@/components/AsetKendaraanView";
 import { fetchCurrentUser, logoutUser } from "@/services/api";
+import { canAccessTab, getFirstAllowedTab } from "@/lib/access";
+import { clearSession, getStoredUser, getToken, updateStoredUser } from "@/lib/session";
+import { isAdminRole, mapApiUser, type TabType, type UserAccount } from "@/types/user";
 
-// Initial Preset Accounts
-const INITIAL_ACCOUNTS: UserAccount[] = [
-  {
-    id: "acc-1",
-    nama: "Administrator Utama",
-    email: "admin@inventaris.com",
-    role: "Super Admin",
-    modulAkses: null,
-    passwordHash: "admin123",
-  },
-  {
-    id: "acc-2",
-    nama: "Admin Biasa",
-    email: "admin@inventaris.go.id",
-    role: "Admin",
-    modulAkses: [
-      "perencanaan",
-      "data-inventaris",
-      "persediaan",
-      "aset-tidak-terpakai",
-      "surat-bast",
-      "pegawai",
-    ],
-    passwordHash: "admin123",
-  },
-  {
-    id: "acc-3",
-    nama: "Petugas Lapangan",
-    email: "petugas@inventaris.com",
-    role: "Petugas",
-    modulAkses: ["data-inventaris", "persediaan"],
-    passwordHash: "petugas123",
-  },
-];
+const ACTIVE_TAB_KEY = "inventaris_active_tab";
 
 export default function InventoryDashboard() {
-  const [accounts, setAccounts] = useState<UserAccount[]>(INITIAL_ACCOUNTS);
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
   const [activeTab, setActiveTab] = useState<TabType>("data-inventaris");
   const [isLoaded, setIsLoaded] = useState<boolean>(false);
 
-  // Shared imported items from validated procurement plans
+  // Item hasil validasi perencanaan yang langsung ditambahkan ke tabel inventaris
   const [importedBarang, setImportedBarang] = useState<AsetBarangItem[]>([]);
   const [importedKendaraan, setImportedKendaraan] = useState<AsetKendaraanItem[]>([]);
 
-  // BAST quick create from inventaris table
-  const [bastQuickData, setBastQuickData] = useState<any>(null);
+  // Data aset dari tombol "Buat BAST" cepat di tabel inventaris
+  const [bastQuickData, setBastQuickData] = useState<BastAsetSource | null>(null);
 
-  // HELPER: Determine if a user can access a specific tab
-  const canAccessTab = (user: UserAccount | null, tab: TabType): boolean => {
-    if (!user) return false;
-    if (tab === "kelola-akun") {
-      return user.role === "Super Admin";
-    }
-    if (user.role === "Super Admin") {
-      return true;
-    }
-    if (Array.isArray(user.modulAkses) && user.modulAkses.length > 0) {
-      return user.modulAkses.includes(tab);
-    }
-    if (user.role === "Admin") {
-      return [
-        "perencanaan",
-        "data-inventaris",
-        "persediaan",
-        "aset-tidak-terpakai",
-        "surat-bast",
-        "pegawai",
-      ].includes(tab);
-    }
-    return ["data-inventaris", "persediaan", "perencanaan", "aset-tidak-terpakai"].includes(tab);
+  const openUserSession = (user: UserAccount) => {
+    setCurrentUser(user);
+    const savedTab = localStorage.getItem(ACTIVE_TAB_KEY) as TabType | null;
+    setActiveTab(savedTab && canAccessTab(user, savedTab) ? savedTab : getFirstAllowedTab(user));
   };
 
-  const getFirstAllowedTab = (user: UserAccount | null): TabType => {
-    const priorityTabs: TabType[] = [
-      "data-inventaris",
-      "persediaan",
-      "perencanaan",
-      "aset-tidak-terpakai",
-      "surat-bast",
-      "pegawai",
-      "kelola-akun",
-    ];
-    for (const tab of priorityTabs) {
-      if (canAccessTab(user, tab)) return tab;
-    }
-    return "data-inventaris";
-  };
-
-  // RESTORE TAB SESSION (PERSISTS ON REFRESH, CLEARS WHEN BROWSER/TAB IS CLOSED)
+  // Pulihkan sesi saat halaman dibuka, lalu cocokkan ulang data user ke server
   useEffect(() => {
-    const initializeSession = async () => {
-      try {
-        localStorage.removeItem("inventaris_current_user");
-        localStorage.removeItem("inventaris_token");
+    const storedUser = getStoredUser();
+    if (storedUser && getToken()) {
+      openUserSession(storedUser);
 
-        const savedAccounts = localStorage.getItem("inventaris_accounts");
-        if (savedAccounts) {
-          setAccounts(JSON.parse(savedAccounts));
-        }
-
-        const savedTab = localStorage.getItem("inventaris_active_tab");
-
-        // Read active session from sessionStorage
-        const sessionUser = sessionStorage.getItem("inventaris_current_user");
-        if (sessionUser) {
-          const parsedUser = JSON.parse(sessionUser);
-          setCurrentUser(parsedUser);
-
-          if (savedTab && canAccessTab(parsedUser, savedTab as TabType)) {
-            setActiveTab(savedTab as TabType);
-          } else {
-            setActiveTab(getFirstAllowedTab(parsedUser));
+      fetchCurrentUser()
+        .then((res) => {
+          if (res.success && res.data) {
+            const freshUser = mapApiUser(res.data);
+            updateStoredUser(freshUser);
+            openUserSession(freshUser);
           }
-        } else {
-          setCurrentUser(null);
-        }
-      } catch (err) {
-        console.error("Failed to initialize session", err);
-        setCurrentUser(null);
-      } finally {
-        setIsLoaded(true);
-      }
-    };
-
-    initializeSession();
+        })
+        // 401 ditangani interceptor (sesi dihapus); error jaringan: tetap pakai sesi tersimpan
+        .catch(() => undefined);
+    }
+    setIsLoaded(true);
   }, []);
 
-  // GUARD: Users cannot remain on unauthorized tabs
-  useEffect(() => {
-    if (isLoaded && currentUser) {
-      if (!canAccessTab(currentUser, activeTab)) {
-        setActiveTab(getFirstAllowedTab(currentUser));
-      }
-    }
-  }, [currentUser, activeTab, isLoaded]);
-
-  // PERSIST ACCOUNTS TO LOCALSTORAGE
   useEffect(() => {
     if (isLoaded) {
-      localStorage.setItem("inventaris_accounts", JSON.stringify(accounts));
-    }
-  }, [accounts, isLoaded]);
-
-  // PERSIST ACTIVE TAB TO LOCALSTORAGE
-  useEffect(() => {
-    if (isLoaded) {
-      localStorage.setItem("inventaris_active_tab", activeTab);
+      localStorage.setItem(ACTIVE_TAB_KEY, activeTab);
     }
   }, [activeTab, isLoaded]);
 
-  // PERSIST IMPORTED BARANG TO LOCALSTORAGE
-  useEffect(() => {
-    if (isLoaded) {
-      localStorage.setItem("inventaris_imported_barang", JSON.stringify(importedBarang));
-    }
-  }, [importedBarang, isLoaded]);
-
-  // PERSIST IMPORTED KENDARAAN TO LOCALSTORAGE
-  useEffect(() => {
-    if (isLoaded) {
-      localStorage.setItem("inventaris_imported_kendaraan", JSON.stringify(importedKendaraan));
-    }
-  }, [importedKendaraan, isLoaded]);
-
-  // LISTEN FOR BAST QUICK CREATE EVENTS
+  // Event "bastQuickCreate" dikirim dari tombol BAST di tabel inventaris
   useEffect(() => {
     const handleBastQuick = (e: Event) => {
-      const activeRole =
-        currentUser?.role ||
-        (typeof window !== "undefined"
-          ? JSON.parse(sessionStorage.getItem("inventaris_current_user") || "{}")?.role
-          : "Petugas");
-      if (activeRole !== "Admin" && activeRole !== "Super Admin") return;
-
-      const detail = (e as CustomEvent).detail;
-      setBastQuickData(detail);
+      if (!isAdminRole(currentUser?.role)) return;
+      setBastQuickData((e as CustomEvent<BastAsetSource>).detail);
       setActiveTab("surat-bast");
     };
     window.addEventListener("bastQuickCreate", handleBastQuick);
     return () => window.removeEventListener("bastQuickCreate", handleBastQuick);
   }, [currentUser]);
 
-  const handleLoginSuccess = (user: UserAccount) => {
-    setCurrentUser(user);
-    sessionStorage.setItem("inventaris_current_user", JSON.stringify(user));
-    setActiveTab(getFirstAllowedTab(user));
-  };
-
   const handleLogout = async () => {
-    try {
-      await logoutUser();
-    } catch (err) {
-      console.warn("Logout API call error:", err);
-    } finally {
-      setCurrentUser(null);
-      sessionStorage.removeItem("inventaris_token");
-      sessionStorage.removeItem("inventaris_current_user");
-      localStorage.removeItem("inventaris_token");
-      localStorage.removeItem("inventaris_current_user");
-    }
+    await logoutUser();
+    clearSession();
+    setCurrentUser(null);
   };
 
-  const handleAddAccount = (newAcc: UserAccount) => {
-    setAccounts((prev) => [...prev, newAcc]);
+  const handleUpdateCurrentUser = (updatedUser: UserAccount) => {
+    if (currentUser?.id !== updatedUser.id) return;
+    updateStoredUser(updatedUser);
+    setCurrentUser(updatedUser);
   };
 
-  const handleUpdateAccount = (updatedAcc: UserAccount) => {
-    setAccounts((prev) =>
-      prev.map((acc) => (acc.id === updatedAcc.id ? updatedAcc : acc))
-    );
-    if (currentUser && currentUser.id === updatedAcc.id) {
-      setCurrentUser(updatedAcc);
-      sessionStorage.setItem("inventaris_current_user", JSON.stringify(updatedAcc));
-    }
-  };
-
-  const handleDeleteAccount = (id: string) => {
-    setAccounts((prev) => prev.filter((acc) => acc.id !== id));
-  };
-
-  const handleImportBarangToInventory = (item: AsetBarangItem) => {
-    setImportedBarang((prev) => [item, ...prev]);
-  };
-
-  const handleImportKendaraanToInventory = (item: AsetKendaraanItem) => {
-    setImportedKendaraan((prev) => [item, ...prev]);
-  };
-
-  // PREVENT HYDRATION FLICKER WHILE CHECKING LOCALSTORAGE
   if (!isLoaded) {
     return (
       <div className="min-h-screen bg-[#f4f7fc] flex items-center justify-center">
         <div className="flex flex-col items-center gap-2.5">
           <div className="w-8 h-8 border-3 border-slate-700 border-t-transparent rounded-full animate-spin" />
-          <span className="text-xs font-semibold text-slate-600">
-            Memuat Sesi Aplikasi...
-          </span>
+          <span className="text-xs font-semibold text-slate-600">Memuat Sesi Aplikasi...</span>
         </div>
       </div>
     );
   }
 
-  // IF NOT LOGGED IN -> RENDER LOGIN VIEW
   if (!currentUser) {
-    return (
-      <LoginView
-        accounts={accounts}
-        onLoginSuccess={handleLoginSuccess}
-      />
-    );
+    return <LoginView onLoginSuccess={openUserSession} />;
   }
 
-  // IF LOGGED IN -> RENDER DASHBOARD LAYOUT
+  // User tidak boleh berada di tab yang tidak diizinkan (mis. setelah role diubah)
+  const visibleTab = canAccessTab(currentUser, activeTab) ? activeTab : getFirstAllowedTab(currentUser);
+  const showTab = (tab: TabType) => visibleTab === tab;
+
   return (
     <div className="flex h-screen w-full overflow-hidden bg-[#f4f7fc] text-slate-800 font-sans">
-      {/* SIDEBAR NAVIGATION COMPONENT */}
       <Sidebar
-        activeTab={activeTab}
+        activeTab={visibleTab}
         setActiveTab={setActiveTab}
         currentUser={currentUser}
         onLogout={handleLogout}
       />
 
-      {/* MAIN CONTENT AREA */}
       <main className="flex-1 flex flex-col min-w-0 overflow-y-auto p-6">
-        {activeTab === "data-inventaris" && canAccessTab(currentUser, "data-inventaris") && (
+        {showTab("data-inventaris") && (
           <DataInventarisView
             currentUser={currentUser}
             importedBarang={importedBarang}
@@ -288,24 +124,19 @@ export default function InventoryDashboard() {
           />
         )}
 
-        {activeTab === "persediaan" && canAccessTab(currentUser, "persediaan") && (
-          <PersediaanView currentUser={currentUser} />
-        )}
+        {showTab("persediaan") && <PersediaanView currentUser={currentUser} />}
 
-        {activeTab === "perencanaan" && canAccessTab(currentUser, "perencanaan") && (
+        {showTab("perencanaan") && (
           <PerencanaanPembelianView
             currentUser={currentUser}
-            onImportBarangToInventory={handleImportBarangToInventory}
-            onImportKendaraanToInventory={handleImportKendaraanToInventory}
+            onImportBarangToInventory={(item) => setImportedBarang((prev) => [item, ...prev])}
+            onImportKendaraanToInventory={(item) => setImportedKendaraan((prev) => [item, ...prev])}
           />
         )}
 
-        {activeTab === "aset-tidak-terpakai" &&
-          canAccessTab(currentUser, "aset-tidak-terpakai") && (
-            <AsetTidakTerpakaiView currentUser={currentUser} />
-          )}
+        {showTab("aset-tidak-terpakai") && <AsetTidakTerpakaiView currentUser={currentUser} />}
 
-        {activeTab === "surat-bast" && canAccessTab(currentUser, "surat-bast") && (
+        {showTab("surat-bast") && (
           <BastView
             currentUser={currentUser}
             bastQuickData={bastQuickData}
@@ -313,18 +144,10 @@ export default function InventoryDashboard() {
           />
         )}
 
-        {activeTab === "pegawai" && canAccessTab(currentUser, "pegawai") && (
-          <PegawaiView currentUser={currentUser} />
-        )}
+        {showTab("pegawai") && <PegawaiView currentUser={currentUser} />}
 
-        {activeTab === "kelola-akun" && currentUser.role === "Super Admin" && (
-          <KelolaAkunView
-            currentUser={currentUser}
-            accounts={accounts}
-            onAddAccount={handleAddAccount}
-            onUpdateAccount={handleUpdateAccount}
-            onDeleteAccount={handleDeleteAccount}
-          />
+        {showTab("kelola-akun") && (
+          <KelolaAkunView currentUser={currentUser} onUpdateCurrentUser={handleUpdateCurrentUser} />
         )}
       </main>
     </div>

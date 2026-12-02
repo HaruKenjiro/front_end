@@ -1,6 +1,11 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { uniqueYears } from "@/lib/years";
+import { FilterSelect, FormSelect, ComboboxInput } from "@/components/ui/Select";
+import { todayLocal } from "@/lib/date";
+import { isAdminRole, type UserAccount } from "@/types/user";
+import { getStoredUser } from "@/lib/session";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
 import {
   Package,
   Plus,
@@ -15,20 +20,12 @@ import {
   TrendingUp,
   TrendingDown,
   Layers,
-  ChevronDown,
-  Info,
   CheckCircle2,
-  Upload,
-  Table2,
-  CircleX,
-  Download,
-  Check,
 } from "lucide-react";
-import * as XLSX from "xlsx";
 import { exportToExcel } from "@/services/excelExportHelper";
+import { getApiErrorMessage } from "@/services/api";
 import { persediaanService } from "@/services/persediaanService";
-import { PersediaanItem, PersediaanSummary, PeriodeOption, PersediaanFormData } from "@/types/persediaan";
-import { UserAccount } from "./LoginView";
+import { PersediaanItem, PersediaanSummary, PersediaanFormData } from "@/types/persediaan";
 
 interface PersediaanViewProps {
   currentUser?: UserAccount | null;
@@ -81,360 +78,13 @@ export const PRESET_KODE_PERSEDIAAN = [
   { kode: "SUV", label: "Suvenir", fullLabel: "SUV (Suvenir)" },
 ];
 
-function getNextKodeBarang(prefix: string, items: PersediaanItem[]): string {
-  const cleanPrefix = prefix.toUpperCase().trim();
-  const regex = new RegExp(`^${cleanPrefix}[-_\\s]*(\\d+)`, "i");
-  let maxNum = 0;
-  for (const item of items) {
-    if (!item.kode_barang) continue;
-    const match = item.kode_barang.trim().match(regex);
-    if (match && match[1]) {
-      const num = parseInt(match[1], 10);
-      if (!isNaN(num) && num > maxNum) {
-        maxNum = num;
-      }
-    }
-  }
-  const nextNum = (maxNum + 1).toString().padStart(3, "0");
-  return `${cleanPrefix}-${nextNum}`;
-}
 
-// SEARCHABLE COMBOBOX COMPONENT (DIRECT MANUAL TYPING + PRESET DROPDOWN SELECTION)
-interface SearchableComboboxOption {
-  label: string;
-  value: string;
-  sublabel?: string;
-}
 
-function SearchableCombobox({
-  value,
-  onChange,
-  options,
-  placeholder = "Ketik atau pilih...",
-  error = false,
-}: {
-  value: string;
-  onChange: (val: string) => void;
-  options: (SearchableComboboxOption | string)[];
-  placeholder?: string;
-  searchPlaceholder?: string;
-  allowCustom?: boolean;
-  error?: boolean;
-}) {
-  const [isOpen, setIsOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  // Normalize options to object format
-  const normalizedOptions: SearchableComboboxOption[] = useMemo(() => {
-    return options.map((opt) => {
-      if (typeof opt === "string") {
-        return { label: opt, value: opt };
-      }
-      return opt;
-    });
-  }, [options]);
-
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  const query = (value || "").toLowerCase().trim();
-
-  // Filter options based on typed input
-  const filteredOptions = useMemo(() => {
-    if (!query) return normalizedOptions;
-    return normalizedOptions.filter((opt) => {
-      const matchVal = opt.value.toLowerCase().includes(query);
-      const matchLabel = opt.label.toLowerCase().includes(query);
-      const matchSub = opt.sublabel ? opt.sublabel.toLowerCase().includes(query) : false;
-      return matchVal || matchLabel || matchSub;
-    });
-  }, [normalizedOptions, query]);
-
-  // Check if current value matches an option exactly
-  const exactMatch = normalizedOptions.some(
-    (opt) =>
-      opt.value.toLowerCase() === query ||
-      opt.label.toLowerCase() === query
-  );
-
-  return (
-    <div ref={containerRef} className="relative w-full">
-      <div className="relative">
-        <input
-          ref={inputRef}
-          type="text"
-          value={value}
-          onFocus={() => setIsOpen(true)}
-          onChange={(e) => {
-            onChange(e.target.value);
-            setIsOpen(true);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              setIsOpen(false);
-            } else if (e.key === "Enter") {
-              setIsOpen(false);
-            }
-          }}
-          placeholder={placeholder}
-          className={`w-full h-9 pl-3 pr-14 bg-white border ${
-            error
-              ? "border-rose-400 focus:ring-rose-400"
-              : "border-slate-300 hover:border-slate-400 focus:border-blue-500"
-          } rounded-xl text-xs font-medium text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 transition-all shadow-2xs`}
-        />
-        <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
-          {value ? (
-            <button
-              type="button"
-              tabIndex={-1}
-              onClick={(e) => {
-                e.stopPropagation();
-                onChange("");
-                inputRef.current?.focus();
-              }}
-              title="Hapus / Kosongkan"
-              className="p-1 text-slate-400 hover:text-rose-500 rounded-md transition cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          ) : null}
-          <button
-            type="button"
-            tabIndex={-1}
-            onClick={() => {
-              setIsOpen((prev) => !prev);
-              inputRef.current?.focus();
-            }}
-            title="Buka pilihan"
-            className="p-1 text-slate-400 hover:text-slate-600 rounded-md transition cursor-pointer"
-          >
-            <ChevronDown
-              className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                isOpen ? "rotate-180" : ""
-              }`}
-            />
-          </button>
-        </div>
-      </div>
-
-      {isOpen && (
-        <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl z-50 p-1.5 animate-in fade-in zoom-in-95 duration-100 flex flex-col max-h-56">
-          <div className="overflow-y-auto max-h-52 space-y-0.5 pr-0.5">
-            {/* If user typed custom text that doesn't match presets, acknowledge it */}
-            {query && !exactMatch && (
-              <div
-                onClick={() => {
-                  setIsOpen(false);
-                }}
-                className="px-2.5 py-1.5 rounded-lg text-xs bg-blue-50 text-blue-700 font-semibold cursor-pointer hover:bg-blue-100 transition-colors flex items-center justify-between mb-1"
-              >
-                <div className="flex items-center gap-1.5 truncate">
-                  <span className="text-[10px] bg-blue-200/70 text-blue-900 font-bold px-1.5 py-0.5 rounded shrink-0">Manual</span>
-                  <span className="truncate">Gunakan kode manual: "{value}"</span>
-                </div>
-                <Check className="w-3.5 h-3.5 text-blue-600 shrink-0 ml-1" />
-              </div>
-            )}
-
-            {filteredOptions.length === 0 && (!query || exactMatch) ? (
-              <div className="px-2.5 py-2 text-xs text-slate-400 text-center italic">
-                Tidak ada pilihan yang cocok
-              </div>
-            ) : (
-              filteredOptions.map((opt) => {
-                const isSelected =
-                  opt.value.toLowerCase() === query ||
-                  opt.label.toLowerCase() === query;
-                return (
-                  <div
-                    key={opt.value}
-                    onClick={() => {
-                      onChange(opt.value);
-                      setIsOpen(false);
-                    }}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors flex items-center justify-between ${
-                      isSelected
-                        ? "bg-blue-50 text-blue-700 font-bold"
-                        : "text-slate-700 hover:bg-slate-50 hover:text-blue-600"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 truncate">
-                      <span className="font-bold text-[11px] bg-slate-100 text-slate-800 px-1.5 py-0.5 rounded border border-slate-200 shrink-0">
-                        {opt.value}
-                      </span>
-                      <span className="truncate text-slate-700">
-                        {opt.sublabel || opt.label}
-                      </span>
-                    </div>
-                    {isSelected && (
-                      <Check className="w-3.5 h-3.5 text-blue-600 font-bold shrink-0 ml-1" />
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// Backward-compatible alias
-const SearchableDropdown = SearchableCombobox;
-
-// FILTER SELECT DROPDOWN COMPONENT (FOR TOOLBAR FILTERS)
-function FilterSelectDropdown({
-  value,
-  onChange,
-  options,
-  defaultLabel,
-  searchPlaceholder = "Cari...",
-  searchable = false,
-}: {
-  value: string;
-  onChange: (val: string) => void;
-  options: { label: string; value: string }[];
-  defaultLabel: string;
-  searchPlaceholder?: string;
-  searchable?: boolean;
-}) {
-  const [isOpen, setIsOpen] = useState(false);
-  const [search, setSearch] = useState("");
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  const selectedItem = options.find(
-    (opt) => opt.value.toLowerCase() === (value || "").toLowerCase()
-  );
-  const displayLabel = selectedItem ? selectedItem.label : defaultLabel;
-  const filtered = options.filter(
-    (opt) =>
-      opt.label.toLowerCase().includes(search.toLowerCase()) ||
-      opt.value.toLowerCase().includes(search.toLowerCase())
-  );
-
-  return (
-    <div ref={containerRef} className="relative">
-      <button
-        type="button"
-        onClick={() => {
-          setIsOpen((prev) => !prev);
-          setSearch("");
-        }}
-        className="px-3 py-2 bg-white border border-slate-200 hover:border-slate-300 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 cursor-pointer transition-all shadow-2xs flex items-center justify-between gap-2 max-w-[220px]"
-        title={displayLabel}
-      >
-        <span className="truncate">{displayLabel}</span>
-        <ChevronDown
-          className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-200 ${
-            isOpen ? "rotate-180" : ""
-          }`}
-        />
-      </button>
-
-      {isOpen && (
-        <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1 min-w-[200px] w-max max-w-[320px] bg-white border border-slate-200 rounded-xl shadow-xl z-50 p-2 animate-in fade-in zoom-in-95 duration-100">
-          {searchable && (
-            <div className="relative mb-1.5">
-              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={searchPlaceholder}
-                autoFocus
-                className="w-full pl-7 pr-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:bg-white focus:border-blue-500 transition-all"
-              />
-            </div>
-          )}
-          <div className="max-h-52 overflow-y-auto space-y-0.5 pr-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                onChange("");
-                setIsOpen(false);
-              }}
-              className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center justify-between cursor-pointer ${
-                value === "semua" || !value
-                  ? "bg-blue-50 text-blue-700 font-bold"
-                  : "text-slate-700 hover:bg-slate-50"
-              }`}
-            >
-              <span>{defaultLabel}</span>
-              {(value === "semua" || !value) && (
-                <span className="text-blue-600 font-bold text-xs">✓</span>
-              )}
-            </button>
-            <div className="my-1 border-t border-slate-100" />
-            {filtered.length === 0 ? (
-              <div className="px-2.5 py-2 text-xs text-slate-400 text-center italic">
-                Tidak ditemukan
-              </div>
-            ) : (
-              filtered.map((opt) => {
-                const isSelected = (value || "").toLowerCase() === opt.value.toLowerCase();
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => {
-                      onChange(opt.value);
-                      setIsOpen(false);
-                    }}
-                    className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center justify-between cursor-pointer ${
-                      isSelected
-                        ? "bg-blue-50 text-blue-700 font-bold"
-                        : "text-slate-700 hover:bg-slate-50 hover:text-blue-600"
-                    }`}
-                  >
-                    <span className="truncate">{opt.label}</span>
-                    {isSelected && (
-                      <span className="text-blue-600 font-bold text-xs shrink-0 ml-1.5">✓</span>
-                    )}
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
 
 export default function PersediaanView({ currentUser }: PersediaanViewProps) {
-  // Role checks
-  const activeRole =
-    currentUser?.role ||
-    (typeof window !== "undefined"
-      ? (() => {
-          try {
-            return JSON.parse(sessionStorage.getItem("inventaris_current_user") || "{}")?.role;
-          } catch {
-            return undefined;
-          }
-        })()
-      : undefined);
-  const isAdmin = activeRole === "Admin" || activeRole === "Super Admin";
+  // Role dari props, fallback ke sesi tersimpan
+  const activeRole = currentUser?.role ?? getStoredUser()?.role;
+  const isAdmin = isAdminRole(activeRole);
 
   // Data States
   const [data, setData] = useState<PersediaanItem[]>([]);
@@ -443,6 +93,8 @@ export default function PersediaanView({ currentUser }: PersediaanViewProps) {
 
   // Filter States
   const [selectedTahun, setSelectedTahun] = useState<string>("");
+  // Tahun yang ada di seluruh data persediaan (dari server), untuk opsi filter tahun
+  const [tahunList, setTahunList] = useState<number[]>([]);
   const [selectedTanggal, setSelectedTanggal] = useState<string>("");
   const [selectedKodeBarang, setSelectedKodeBarang] = useState<string>("");
   const [searchTerm, setSearchTerm] = useState<string>("");
@@ -454,7 +106,7 @@ export default function PersediaanView({ currentUser }: PersediaanViewProps) {
   const [editingItem, setEditingItem] = useState<PersediaanItem | null>(null);
   const [formData, setFormData] = useState<PersediaanFormData>({
     tahun: new Date().getFullYear(),
-    tanggal: new Date().toISOString().split("T")[0],
+    tanggal: todayLocal(),
     kode_barang: "",
     nama_barang: "",
     satuan: "Rim",
@@ -496,17 +148,6 @@ export default function PersediaanView({ currentUser }: PersediaanViewProps) {
   // Delete Confirm Modal
   const [deleteTarget, setDeleteTarget] = useState<PersediaanItem | null>(null);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
-
-  // Import Excel States
-  const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
-  const [importFileName, setImportFileName] = useState<string>("");
-  const [importParsing, setImportParsing] = useState<boolean>(false);
-  const [importSubmitting, setImportSubmitting] = useState<boolean>(false);
-  const [importMode, setImportMode] = useState<"upsert" | "replace" | "append">("upsert");
-  const [importPreviewData, setImportPreviewData] = useState<Partial<PersediaanFormData>[]>([]);
-  const [importErrors, setImportErrors] = useState<string[]>([]);
-  const [importSkippedCategories, setImportSkippedCategories] = useState<number>(0);
-  const importFileRef = useRef<HTMLInputElement>(null);
 
   // Alert/Notification State
   const [notification, setNotification] = useState<{
@@ -571,19 +212,11 @@ export default function PersediaanView({ currentUser }: PersediaanViewProps) {
     }
   };
 
-  // Extract unique years from data
-  const availableYears = useMemo(() => {
-    const yearsSet = new Set<number>();
-    yearsSet.add(new Date().getFullYear());
-    data.forEach((d) => {
-      if (d.tahun) yearsSet.add(Number(d.tahun));
-      if (d.tanggal) {
-        const y = new Date(d.tanggal).getFullYear();
-        if (!isNaN(y)) yearsSet.add(y);
-      }
-    });
-    return Array.from(yearsSet).sort((a, b) => b - a);
-  }, [data]);
+  // Opsi filter tahun: hanya tahun yang ada di data
+  const availableYears = useMemo(
+    () => uniqueYears([...tahunList, ...data.map((d) => d.tahun)], selectedTahun),
+    [tahunList, data, selectedTahun]
+  );
 
   // Extract unique Kode Barang / Categories
   const availableKodeOptions = useMemo(() => {
@@ -673,6 +306,10 @@ export default function PersediaanView({ currentUser }: PersediaanViewProps) {
   // Muat data persediaan
   const loadData = useCallback(async () => {
     setLoading(true);
+    persediaanService
+      .getPeriodeList()
+      .then((res) => setTahunList((res.data || []).map((p) => Number(p.tahun))))
+      .catch(() => undefined);
     try {
       const res = await persediaanService.getMutasi({
         tahun: selectedTahun ? Number(selectedTahun) : undefined,
@@ -713,7 +350,7 @@ export default function PersediaanView({ currentUser }: PersediaanViewProps) {
   const handleOpenCreateModal = () => {
     setFormMode("create");
     setEditingItem(null);
-    const today = new Date().toISOString().split("T")[0];
+    const today = todayLocal();
     setFormData({
       tahun: selectedTahun ? Number(selectedTahun) : new Date().getFullYear(),
       tanggal: today,
@@ -741,7 +378,7 @@ export default function PersediaanView({ currentUser }: PersediaanViewProps) {
     setFormData({
       id: item.id,
       tahun: item.tahun,
-      tanggal: item.tanggal ? item.tanggal.split("T")[0] : (item.created_at ? item.created_at.split("T")[0] : new Date().toISOString().split("T")[0]),
+      tanggal: item.tanggal ? item.tanggal.split("T")[0] : (item.created_at ? item.created_at.split("T")[0] : todayLocal()),
       kode_barang: item.kode_barang,
       nama_barang: item.nama_barang,
       satuan: item.satuan,
@@ -813,10 +450,9 @@ export default function PersediaanView({ currentUser }: PersediaanViewProps) {
       }
       setIsFormModalOpen(false);
       loadData();
-    } catch (err: any) {
-      console.error("Gagal menyimpan data mutasi:", err);
-      const msg = err.response?.data?.message || "Terjadi kesalahan saat menyimpan data.";
-      showNotification("error", msg);
+    } catch (err) {
+      console.error("Gagal menyimpan data persediaan:", err);
+      showNotification("error", getApiErrorMessage(err, "Terjadi kesalahan saat menyimpan data."));
     } finally {
       setIsSubmitting(false);
     }
@@ -831,10 +467,9 @@ export default function PersediaanView({ currentUser }: PersediaanViewProps) {
       showNotification("success", `Data "${deleteTarget.nama_barang}" berhasil dihapus.`);
       setDeleteTarget(null);
       loadData();
-    } catch (err: any) {
-      console.error("Gagal menghapus data mutasi:", err);
-      const msg = err.response?.data?.message || "Gagal menghapus data persediaan.";
-      showNotification("error", msg);
+    } catch (err) {
+      console.error("Gagal menghapus data persediaan:", err);
+      showNotification("error", getApiErrorMessage(err, "Gagal menghapus data persediaan."));
     } finally {
       setIsDeleting(false);
     }
@@ -904,7 +539,7 @@ export default function PersediaanView({ currentUser }: PersediaanViewProps) {
       ]);
     }
 
-    const dateStr = new Date().toISOString().split("T")[0];
+    const dateStr = todayLocal();
     const periodLabel = selectedTahun || "Semua";
     const filename = `Laporan_Persediaan_${periodLabel}_${dateStr}`;
 
@@ -921,411 +556,6 @@ export default function PersediaanView({ currentUser }: PersediaanViewProps) {
     );
   };
 
-  // --- IMPORT EXCEL ---
-
-  const handleImportFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const ext = file.name.split(".").pop()?.toLowerCase();
-    if (ext !== "xlsx" && ext !== "xls" && ext !== "csv") {
-      showNotification("error", "Format file tidak didukung. Gunakan file .xlsx, .xls, atau .csv");
-      return;
-    }
-
-    setImportFileName(file.name);
-    setImportParsing(true);
-    setImportErrors([]);
-    setImportPreviewData([]);
-    setImportSkippedCategories(0);
-
-    const cleanNum = (val: any): number => {
-      if (typeof val === "number") return isNaN(val) ? 0 : val;
-      if (!val) return 0;
-      let s = String(val).trim();
-      if (s.startsWith("#")) return 0;
-      if (s.includes(",") && s.includes(".")) {
-        s = s.replace(/\./g, "").replace(",", ".");
-      } else if (s.includes(",")) {
-        s = s.replace(",", ".");
-      } else if (s.includes(".")) {
-        const parts = s.split(".");
-        if (parts.length > 2 || (parts.length === 2 && parts[1].length === 3 && Number(parts[0]) > 0)) {
-          s = s.replace(/\./g, "");
-        }
-      }
-      const n = Number(s.replace(/[^0-9.-]/g, ""));
-      return isNaN(n) ? 0 : n;
-    };
-
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      try {
-        const data = new Uint8Array(evt.target?.result as ArrayBuffer);
-        const workbook = XLSX.read(data, { type: "array" });
-
-        // 1. Pilih sheet terbaik: jika ada sheet laporan/mutasi, prioritaskan itu
-        let sheetName = workbook.SheetNames[0];
-        for (const name of workbook.SheetNames) {
-          if (/laporan.*persediaan|mutasi/i.test(name)) {
-            sheetName = name;
-            break;
-          }
-        }
-        const sheet = workbook.Sheets[sheetName];
-
-        const allRows: any[][] = XLSX.utils.sheet_to_json(sheet, {
-          header: 1,
-          defval: "",
-        });
-
-        if (!allRows || allRows.length === 0) {
-          setImportErrors(["File Excel kosong atau tidak ada data di sheet yang dipilih."]);
-          setImportParsing(false);
-          return;
-        }
-
-        let colMap = {
-          tanggal: -1,
-          kode_barang: -1,
-          nama_barang: -1,
-          satuan: -1,
-          tahun: -1,
-          saldo_awal_qty: -1,
-          saldo_awal_rp: -1,
-          tambah_qty: -1,
-          tambah_rp: -1,
-          kurang_qty: -1,
-          kurang_rp: -1,
-          saldo_akhir_qty: -1,
-          saldo_akhir_rp: -1,
-          keterangan: -1,
-        };
-        let dataStartIdx = -1;
-
-        // Pendekatan 1: Deteksi baris penomoran kolom standar pemerintah [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
-        for (let r = 0; r < Math.min(allRows.length, 30); r++) {
-          const row = allRows[r];
-          const nums = row.map((c) => {
-            const s = String(c ?? "").trim();
-            const n = parseInt(s, 10);
-            return !isNaN(n) && String(n) === s ? n : -1;
-          });
-
-          if (nums.includes(1) && nums.includes(2) && nums.includes(3) && nums.includes(4)) {
-            colMap = {
-              tanggal: -1,
-              kode_barang: nums.indexOf(2),
-              nama_barang: nums.indexOf(3),
-              satuan: nums.indexOf(4),
-              tahun: -1,
-              saldo_awal_qty: nums.indexOf(5),
-              saldo_awal_rp: nums.indexOf(6),
-              tambah_qty: nums.indexOf(7),
-              tambah_rp: nums.indexOf(8),
-              kurang_qty: nums.indexOf(9),
-              kurang_rp: nums.indexOf(10),
-              saldo_akhir_qty: nums.indexOf(11),
-              saldo_akhir_rp: nums.indexOf(12),
-              keterangan: nums.indexOf(13),
-            };
-            dataStartIdx = r + 1;
-            break;
-          }
-        }
-
-        // Pendekatan 2: Deteksi berdasarkan teks nama kolom (header template standar atau multi-row)
-        if (dataStartIdx === -1) {
-          for (let r = 0; r < Math.min(allRows.length, 25); r++) {
-            const row = allRows[r];
-            const single = row.map((c) => String(c ?? "").trim().toLowerCase());
-            const hasKode = single.some((c) => c.includes("kode"));
-            const hasNama = single.some((c) => c.includes("nama") || c.includes("uraian"));
-
-            if (hasKode && hasNama) {
-              const singleHasQty = single.some((c) => c.includes("qty") || c.includes("kuantum"));
-              let headers = single;
-              dataStartIdx = r + 1;
-
-              if (!singleHasQty) {
-                const nextRow = r + 1 < allRows.length ? allRows[r + 1] : [];
-                const combined = row.map((c, i) =>
-                  (String(c ?? "").trim() + " " + String(nextRow[i] ?? "").trim()).toLowerCase()
-                );
-                const combinedHasQty = combined.some((c) => c.includes("qty") || c.includes("kuantum"));
-                if (combinedHasQty) {
-                  headers = combined;
-                  dataStartIdx = r + 2;
-                }
-              }
-
-              headers.forEach((c, idx) => {
-                if (c.includes("tanggal") || c.includes("tgl") || c.includes("date")) colMap.tanggal = idx;
-                else if (c.includes("kode")) colMap.kode_barang = idx;
-                else if (c.includes("nama") || c.includes("uraian")) colMap.nama_barang = idx;
-                else if (c.includes("satuan") || c.includes("unit")) colMap.satuan = idx;
-                else if (c.includes("tahun")) colMap.tahun = idx;
-                else if (c.includes("saldo awal") && (c.includes("qty") || c.includes("jumlah") || c.includes("kuantum"))) colMap.saldo_awal_qty = idx;
-                else if (c.includes("saldo awal") && (c.includes("rp") || c.includes("total") || c.includes("harga") || c.includes("nilai"))) colMap.saldo_awal_rp = idx;
-                else if ((c.includes("tambah") || c.includes("masuk") || c.includes("penambahan")) && (c.includes("qty") || c.includes("jumlah") || c.includes("kuantum"))) colMap.tambah_qty = idx;
-                else if ((c.includes("tambah") || c.includes("masuk") || c.includes("penambahan")) && (c.includes("rp") || c.includes("total") || c.includes("harga") || c.includes("nilai"))) colMap.tambah_rp = idx;
-                else if ((c.includes("kurang") || c.includes("keluar") || c.includes("pengurangan")) && (c.includes("qty") || c.includes("jumlah") || c.includes("kuantum"))) colMap.kurang_qty = idx;
-                else if ((c.includes("kurang") || c.includes("keluar") || c.includes("pengurangan")) && (c.includes("rp") || c.includes("total") || c.includes("harga") || c.includes("nilai"))) colMap.kurang_rp = idx;
-                else if (c.includes("saldo akhir") && (c.includes("qty") || c.includes("jumlah") || c.includes("kuantum"))) colMap.saldo_akhir_qty = idx;
-                else if (c.includes("saldo akhir") && (c.includes("rp") || c.includes("total") || c.includes("harga") || c.includes("nilai"))) colMap.saldo_akhir_rp = idx;
-                else if (c.includes("ket") || c.includes("catatan")) colMap.keterangan = idx;
-              });
-              break;
-            }
-          }
-        }
-
-        if (colMap.kode_barang === -1 || colMap.nama_barang === -1) {
-          setImportErrors(["Tidak dapat mendeteksi kolom 'Kode Barang' atau 'Nama Barang' dalam file Excel. Silakan gunakan template yang sesuai."]);
-          setImportParsing(false);
-          return;
-        }
-
-        const errors: string[] = [];
-        const parsed: Partial<PersediaanFormData>[] = [];
-        let skippedCategories = 0;
-
-        for (let r = dataStartIdx; r < allRows.length; r++) {
-          const row = allRows[r];
-          const kode = String(row[colMap.kode_barang] ?? "").trim();
-          const nama = String(row[colMap.nama_barang] ?? "").trim();
-          const satuan = colMap.satuan !== -1 ? String(row[colMap.satuan] ?? "").trim() : "";
-
-          // Lewati baris kosong
-          const nonBlankCount = row.filter((c: any) => c !== "" && c !== null && c !== undefined).length;
-          if (nonBlankCount === 0) continue;
-
-          // Lewati baris ringkasan / total / header berulang
-          const lowerNama = nama.toLowerCase();
-          if (lowerNama.startsWith("jumlah") || lowerNama.startsWith("total") || lowerNama === "nama barang") continue;
-          if (kode.toLowerCase() === "kode barang" || kode === "2") continue;
-
-          if (!kode && !nama) continue;
-
-          // Lewati baris judul kategori laporan (seperti 'Alat Tulis Kantor' tanpa kode, tanpa satuan, tanpa angka)
-          if (!kode && nama) {
-            const hasNumbers = [colMap.saldo_awal_qty, colMap.tambah_qty, colMap.kurang_qty]
-              .some((idx) => idx !== -1 && row[idx] !== "" && row[idx] !== null && !isNaN(Number(row[idx])));
-            if (!hasNumbers && !satuan) {
-              skippedCategories++;
-              continue;
-            }
-          }
-
-          let itemTanggal = colMap.tanggal !== -1 && row[colMap.tanggal]
-            ? String(row[colMap.tanggal]).trim()
-            : "";
-          if (!itemTanggal) {
-            itemTanggal = new Date().toISOString().split("T")[0];
-          }
-
-          const itemTahun = colMap.tahun !== -1 && row[colMap.tahun]
-            ? cleanNum(row[colMap.tahun])
-            : (selectedTahun ? Number(selectedTahun) : new Date(itemTanggal).getFullYear());
-
-          const awalQty = colMap.saldo_awal_qty !== -1 ? cleanNum(row[colMap.saldo_awal_qty]) : 0;
-          const awalRp  = colMap.saldo_awal_rp !== -1 ? cleanNum(row[colMap.saldo_awal_rp]) : 0;
-          const tbQty   = colMap.tambah_qty !== -1 ? cleanNum(row[colMap.tambah_qty]) : 0;
-          const tbRp    = colMap.tambah_rp !== -1 ? cleanNum(row[colMap.tambah_rp]) : 0;
-          const krQty   = colMap.kurang_qty !== -1 ? cleanNum(row[colMap.kurang_qty]) : 0;
-          const krRp    = colMap.kurang_rp !== -1 ? cleanNum(row[colMap.kurang_rp]) : 0;
-          const akQty   = colMap.saldo_akhir_qty !== -1 ? cleanNum(row[colMap.saldo_akhir_qty]) : (awalQty + tbQty - krQty);
-          const akRp    = colMap.saldo_akhir_rp !== -1 ? cleanNum(row[colMap.saldo_akhir_rp]) : (awalRp + tbRp - krRp);
-
-          const item: Partial<PersediaanFormData> = {
-            tanggal: itemTanggal,
-            kode_barang: kode,
-            nama_barang: nama,
-            satuan: satuan || "Unit",
-            tahun: itemTahun,
-            saldo_awal_qty: awalQty,
-            saldo_awal_rp:  awalRp,
-            tambah_qty:     tbQty,
-            tambah_rp:      tbRp,
-            kurang_qty:     krQty,
-            kurang_rp:      krRp,
-            saldo_akhir_qty: akQty,
-            saldo_akhir_rp:  akRp,
-            keterangan:     colMap.keterangan !== -1 ? String(row[colMap.keterangan] ?? "").trim() : "",
-          };
-
-          const lineNo = r + 1;
-          if (!item.kode_barang) errors.push("Baris " + lineNo + ": Kode Barang kosong.");
-          if (!item.nama_barang) errors.push("Baris " + lineNo + ": Nama Barang kosong.");
-
-          parsed.push(item);
-        }
-
-        setImportPreviewData(parsed);
-        setImportErrors(errors);
-        setImportSkippedCategories(skippedCategories);
-      } catch (err) {
-        setImportErrors(["Gagal membaca file Excel. Pastikan file tidak rusak dan formatnya benar."]);
-      } finally {
-        setImportParsing(false);
-      }
-    };
-    reader.readAsArrayBuffer(file);
-    e.target.value = "";
-  };
-
-  const handleImportSubmit = async () => {
-    const validRows = importPreviewData.filter(
-      (r) => r.kode_barang && r.nama_barang && r.satuan
-    );
-    if (validRows.length === 0) {
-      showNotification("error", "Tidak ada data valid untuk diimpor.");
-      return;
-    }
-
-    setImportSubmitting(true);
-    try {
-      await persediaanService.createMutasiBatch(validRows, importMode);
-      showNotification(
-        "success",
-        `${validRows.length} data barang persediaan berhasil diproses (${importMode === "replace" ? "Ganti Semua" : importMode === "upsert" ? "Perbarui / Anti-Duplikat" : "Tambah Baru"})!`
-      );
-      setIsImportModalOpen(false);
-      setImportPreviewData([]);
-      setImportErrors([]);
-      setImportFileName("");
-      setImportSkippedCategories(0);
-      loadData();
-    } catch (err: any) {
-      const msg =
-        err.response?.data?.message ||
-        "Gagal mengimpor data ke server. Periksa format data atau coba lagi.";
-      showNotification("error", msg);
-    } finally {
-      setImportSubmitting(false);
-    }
-  };
-
-  const handleDownloadTemplate = () => {
-    const today = new Date().toISOString().split("T")[0];
-    const thisYear = new Date().getFullYear();
-
-    const headers = [
-      "TANGGAL",
-      "KODE BARANG",
-      "NAMA BARANG",
-      "SATUAN",
-      "TAHUN",
-      "SALDO AWAL (QTY)",
-      "SALDO AWAL (TOTAL RP)",
-      "PENAMBAHAN (QTY)",
-      "PENAMBAHAN (TOTAL RP)",
-      "PENGURANGAN (QTY)",
-      "PENGURANGAN (TOTAL RP)",
-      "SALDO AKHIR (QTY)",
-      "SALDO AKHIR (TOTAL RP)",
-      "KETERANGAN",
-    ];
-
-    const templateRows: (string | number)[][] = [
-      [
-        today,
-        "ATK-001",
-        "Kertas HVS A4 80gr Sinar Dunia",
-        "Rim",
-        thisYear,
-        50,
-        2750000,
-        20,
-        1100000,
-        30,
-        1650000,
-        40,
-        2200000,
-        "Pengadaan APBD 2026",
-      ],
-      [
-        today,
-        "KOM-001",
-        "Tinta Printer Epson Black 003",
-        "Botol",
-        thisYear,
-        10,
-        850000,
-        5,
-        425000,
-        8,
-        680000,
-        7,
-        595000,
-        "Pemakaian Rutin Kantor",
-      ],
-      [
-        today,
-        "KDC-001",
-        "Map Snelhechter Folio Plastik",
-        "Buah",
-        thisYear,
-        100,
-        350000,
-        50,
-        175000,
-        40,
-        140000,
-        110,
-        385000,
-        "Stok Operasional",
-      ],
-      [
-        today,
-        "AL-001",
-        "Baterai Alkaline AA Isi 2",
-        "Pack",
-        thisYear,
-        25,
-        375000,
-        10,
-        150000,
-        15,
-        225000,
-        20,
-        300000,
-        "Kebutuhan Kantor",
-      ],
-    ];
-
-    const colWidths = [
-      { wch: 16 }, // TANGGAL
-      { wch: 22 }, // KODE BARANG
-      { wch: 38 }, // NAMA BARANG
-      { wch: 14 }, // SATUAN
-      { wch: 12 }, // TAHUN
-      { wch: 20 }, // SALDO AWAL (QTY)
-      { wch: 25 }, // SALDO AWAL (TOTAL RP)
-      { wch: 20 }, // PENAMBAHAN (QTY)
-      { wch: 25 }, // PENAMBAHAN (TOTAL RP)
-      { wch: 20 }, // PENGURANGAN (QTY)
-      { wch: 25 }, // PENGURANGAN (TOTAL RP)
-      { wch: 20 }, // SALDO AKHIR (QTY)
-      { wch: 25 }, // SALDO AKHIR (TOTAL RP)
-      { wch: 30 }, // KETERANGAN
-    ];
-
-    exportToExcel({
-      filename: "Template_Import_Persediaan",
-      sheetName: "Template Persediaan",
-      headers,
-      rows: templateRows,
-      colWidths,
-    });
-
-    showNotification(
-      "success",
-      "Template Excel Persediaan berhasil diunduh dengan format rapi dan lebar kolom otomatis!"
-    );
-  };
-
-  // --- END IMPORT EXCEL ---
 
 
   return (
@@ -1333,7 +563,7 @@ export default function PersediaanView({ currentUser }: PersediaanViewProps) {
       {/* NOTIFICATION TOAST */}
       {notification && (
         <div
-          className={`fixed top-5 right-5 z-50 flex items-center gap-3 px-4 py-3 rounded-xl border shadow-lg transition-all animate-in fade-in slide-in-from-top-4 duration-200 ${
+          className={`fixed top-5 right-5 z-[60] flex items-center gap-3 px-4 py-3 rounded-xl border shadow-lg transition-all animate-in fade-in slide-in-from-top-4 duration-200 ${
             notification.type === "success"
               ? "bg-white border-emerald-300 text-emerald-800"
               : "bg-white border-rose-300 text-rose-800"
@@ -1392,29 +622,13 @@ export default function PersediaanView({ currentUser }: PersediaanViewProps) {
           </button>
 
           {isAdmin && (
-            <>
-              <button
-                onClick={() => {
-                  setIsImportModalOpen(true);
-                  setImportPreviewData([]);
-                  setImportErrors([]);
-                  setImportFileName("");
-                }}
-                className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-2 shadow-2xs transition-colors cursor-pointer"
-                title="Import data dari file Excel (.xlsx)"
-              >
-                <Upload className="w-4 h-4 text-blue-600" />
-                <span>Import Excel</span>
-              </button>
-
-              <button
-                onClick={handleOpenCreateModal}
-                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 active:scale-98 text-white rounded-xl text-xs font-semibold flex items-center gap-2 shadow-2xs transition-all cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Tambah Barang</span>
-              </button>
-            </>
+            <button
+              onClick={handleOpenCreateModal}
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 active:scale-98 text-white rounded-xl text-xs font-semibold flex items-center gap-2 shadow-2xs transition-all cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Tambah Barang</span>
+            </button>
           )}
         </div>
       </div>
@@ -1517,7 +731,7 @@ export default function PersediaanView({ currentUser }: PersediaanViewProps) {
 
           <div className="flex flex-wrap items-center gap-2">
             {/* Filter Kode Barang */}
-            <FilterSelectDropdown
+            <FilterSelect
               value={selectedKodeBarang}
               onChange={(val) => setSelectedKodeBarang(val === "semua" ? "" : val)}
               options={availableKodeOptions}
@@ -1527,7 +741,7 @@ export default function PersediaanView({ currentUser }: PersediaanViewProps) {
             />
 
             {/* Filter Tahun */}
-            <FilterSelectDropdown
+            <FilterSelect
               value={selectedTahun}
               onChange={(val) => setSelectedTahun(val === "semua" ? "" : val)}
               options={availableYears.map((yr) => ({ label: `Tahun ${yr}`, value: String(yr) }))}
@@ -1935,66 +1149,39 @@ export default function PersediaanView({ currentUser }: PersediaanViewProps) {
                       const currentYear = new Date().getFullYear();
                       const years = Array.from({ length: 10 }, (_, i) => currentYear - 5 + i);
 
-                      const errBorder = formErrors.tanggal ? "border-rose-400" : "border-slate-300";
-                      const selectClass = `w-full appearance-none bg-white border ${errBorder} rounded-xl text-xs text-slate-800 px-3 py-2 pr-7 focus:outline-none focus:ring-2 focus:ring-slate-400 focus:border-slate-400 cursor-pointer`;
-
-                      // Custom chevron icon inline via background-image
-                      const chevronStyle: React.CSSProperties = {
-                        backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E")`,
-                        backgroundRepeat: "no-repeat",
-                        backgroundPosition: "right 10px center",
-                        backgroundSize: "12px",
-                      };
 
                       return (
                         <div className="grid grid-cols-3 gap-1.5">
                           {/* Hari */}
-                          <select
+                          <FormSelect
                             value={selDay}
-                            onChange={(e) => updateDate(selYear, selMonth, e.target.value)}
-                            className={selectClass}
-                            style={chevronStyle}
-                            required
-                          >
-                            <option value="">Hari</option>
-                            {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((d) => (
-                              <option key={d} value={String(d).padStart(2, "0")}>
-                                {String(d).padStart(2, "0")}
-                              </option>
-                            ))}
-                          </select>
+                            onChange={(val) => updateDate(selYear, selMonth, val)}
+                            placeholder="Hari"
+                            error={!!formErrors.tanggal}
+                            options={Array.from({ length: daysInMonth }, (_, i) => { const d = String(i + 1).padStart(2, "0"); return { label: d, value: d }; })}
+                          />
 
                           {/* Bulan */}
-                          <select
+                          <FormSelect
                             value={selMonth}
-                            onChange={(e) => {
-                              const newDays = new Date(Number(selYear) || new Date().getFullYear(), Number(e.target.value), 0).getDate();
+                            onChange={(val) => {
+                              const newDays = new Date(Number(selYear) || new Date().getFullYear(), Number(val), 0).getDate();
                               const safeDay = Number(selDay) > newDays ? "" : selDay;
-                              updateDate(selYear, e.target.value, safeDay);
+                              updateDate(selYear, val, safeDay);
                             }}
-                            className={selectClass}
-                            style={chevronStyle}
-                            required
-                          >
-                            <option value="">Bulan</option>
-                            {months.map((m) => (
-                              <option key={m.v} value={m.v}>{m.l}</option>
-                            ))}
-                          </select>
+                            placeholder="Bulan"
+                            error={!!formErrors.tanggal}
+                            options={months.map((m) => ({ label: m.l, value: m.v }))}
+                          />
 
                           {/* Tahun */}
-                          <select
+                          <FormSelect
                             value={selYear}
-                            onChange={(e) => updateDate(e.target.value, selMonth, selDay)}
-                            className={selectClass}
-                            style={chevronStyle}
-                            required
-                          >
-                            <option value="">Tahun</option>
-                            {years.map((y) => (
-                              <option key={y} value={String(y)}>{y}</option>
-                            ))}
-                          </select>
+                            onChange={(val) => updateDate(val, selMonth, selDay)}
+                            placeholder="Tahun"
+                            error={!!formErrors.tanggal}
+                            options={years.map((y) => ({ label: String(y), value: String(y) }))}
+                          />
                         </div>
                       );
                     })()}
@@ -2028,7 +1215,7 @@ export default function PersediaanView({ currentUser }: PersediaanViewProps) {
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
                       Kode Barang <span className="text-rose-500">*</span>
                     </label>
-                    <SearchableCombobox
+                    <ComboboxInput
                       value={formData.kode_barang}
                       onChange={(val) => {
                         setFormData({ ...formData, kode_barang: val });
@@ -2055,7 +1242,7 @@ export default function PersediaanView({ currentUser }: PersediaanViewProps) {
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
                       Satuan <span className="text-rose-500">*</span>
                     </label>
-                    <SearchableCombobox
+                    <ComboboxInput
                       value={formData.satuan}
                       onChange={(val) => {
                         setFormData({ ...formData, satuan: val });
@@ -2401,386 +1588,6 @@ export default function PersediaanView({ currentUser }: PersediaanViewProps) {
         </div>
       )}
 
-            {/* MODAL IMPORT EXCEL */}
-      {isImportModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-start justify-center bg-slate-900/50 backdrop-blur-xs p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl max-w-5xl w-full shadow-2xl border border-slate-300 animate-in fade-in zoom-in-95 duration-150 my-8">
-            {/* Header */}
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
-              <div className="flex items-start gap-3.5">
-                <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center shrink-0">
-                  <Upload className="w-5 h-5 text-blue-600" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-slate-900">Import Data dari Excel</h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Upload file .xlsx / .xls / .csv &mdash; data ditampilkan di pratinjau sebelum disimpan ke database
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => {
-                  setIsImportModalOpen(false);
-                  setImportPreviewData([]);
-                  setImportErrors([]);
-                  setImportFileName("");
-                }}
-                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-6 space-y-5">
-              {/* Upload Area */}
-              <div
-                className="border-2 border-dashed border-slate-300 rounded-2xl p-8 text-center hover:border-blue-400 hover:bg-blue-50/30 transition-colors cursor-pointer group"
-                onClick={() => importFileRef.current?.click()}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const file = e.dataTransfer.files?.[0];
-                  if (file && importFileRef.current) {
-                    const dt = new DataTransfer();
-                    dt.items.add(file);
-                    importFileRef.current.files = dt.files;
-                    importFileRef.current.dispatchEvent(new Event("change", { bubbles: true }));
-                  }
-                }}
-              >
-                <input
-                  ref={importFileRef}
-                  type="file"
-                  accept=".xlsx,.xls,.csv"
-                  onChange={handleImportFileChange}
-                  className="hidden"
-                />
-                {importParsing ? (
-                  <div className="flex flex-col items-center gap-2.5">
-                    <div className="w-8 h-8 border-3 border-slate-700 border-t-transparent rounded-full animate-spin" />
-                    <span className="text-xs font-semibold text-slate-600">Membaca file Excel...</span>
-                  </div>
-                ) : importFileName ? (
-                  <div className="flex flex-col items-center gap-2.5">
-                    <div className="w-12 h-12 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center">
-                      <FileSpreadsheet className="w-6 h-6 text-emerald-600" />
-                    </div>
-                    <div>
-                      <p className="text-sm font-bold text-slate-900">{importFileName}</p>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        <strong className="text-emerald-700 font-semibold">{importPreviewData.length} baris data barang terbaca</strong>
-                        {importSkippedCategories > 0 && (
-                          <span className="text-slate-500 ml-1">
-                            ({importSkippedCategories} baris judul kategori dilewati)
-                          </span>
-                        )}
-                        {importErrors.length > 0 && (
-                          <span className="text-amber-600 ml-1">
-                            &middot; {importErrors.length} peringatan validasi
-                          </span>
-                        )}
-                      </p>
-                    </div>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setImportPreviewData([]);
-                        setImportErrors([]);
-                        setImportFileName("");
-                        setImportSkippedCategories(0);
-                      }}
-                      className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 underline underline-offset-2"
-                    >
-                      Ganti file lain
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex flex-col items-center gap-3">
-                    <div className="w-14 h-14 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center group-hover:bg-blue-100 group-hover:border-blue-200 transition">
-                      <Upload className="w-7 h-7 text-slate-500 group-hover:text-blue-600 transition" />
-                    </div>
-                    <div>
-                      <p className="text-sm font-semibold text-slate-800">
-                        Seret &amp; lepas file, atau klik untuk memilih
-                      </p>
-                      <p className="text-xs text-slate-400 mt-0.5">
-                        Mendukung format <strong>.xlsx</strong>, <strong>.xls</strong>, dan <strong>.csv</strong>
-                      </p>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Download Template */}
-              <div className="flex items-center gap-2 p-3 bg-slate-50 rounded-xl border border-slate-200">
-                <Info className="w-4 h-4 text-slate-500 shrink-0" />
-                <p className="text-xs text-slate-600 flex-1">
-                  Belum punya template? Unduh format Excel yang sudah sesuai agar data dapat diimpor dengan benar.
-                </p>
-                <button
-                  onClick={handleDownloadTemplate}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Download className="w-3.5 h-3.5 text-emerald-600" />
-                  Unduh Template
-                </button>
-              </div>
-
-              {/* Validation Errors */}
-              {importErrors.length > 0 && (
-                <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl">
-                  <div className="flex items-center gap-2 mb-2">
-                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                    <span className="text-xs font-bold text-amber-800">
-                      {importErrors.length} Peringatan Validasi
-                    </span>
-                    <span className="text-[11px] text-amber-600">
-                      (Baris dengan error tidak akan diimpor)
-                    </span>
-                  </div>
-                  <ul className="space-y-0.5 max-h-32 overflow-y-auto">
-                    {importErrors.map((err, idx) => (
-                      <li key={idx} className="flex items-start gap-1.5 text-[11px] text-amber-700">
-                        <CircleX className="w-3 h-3 mt-0.5 shrink-0 text-amber-500" />
-                        <span>{err}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {/* Pilihan Metode Import Data */}
-              {importPreviewData.length > 0 && (
-                <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <Layers className="w-4 h-4 text-blue-600" />
-                      <span className="text-xs font-bold text-slate-800">
-                        Pilih Metode Import (Mencegah Bug Terdubel):
-                      </span>
-                    </div>
-                    <span className="text-[11px] text-slate-500 font-medium">
-                      Pilihan penanganan jika data barang sudah ada di sistem
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-                    {/* UPSERT */}
-                    <label
-                      className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition ${
-                        importMode === "upsert"
-                          ? "bg-blue-50/90 border-blue-500 ring-1 ring-blue-500/20 shadow-xs"
-                          : "bg-white border-slate-200 hover:border-slate-300"
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="importMode"
-                        value="upsert"
-                        checked={importMode === "upsert"}
-                        onChange={() => setImportMode("upsert")}
-                        className="mt-0.5 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                      />
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-xs font-bold text-slate-800">Perbarui / Sinkron</span>
-                          <span className="px-1.5 py-0.5 rounded text-[10px] bg-blue-100 text-blue-700 font-bold">
-                            Rekomendasi
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-500 leading-tight">
-                          Update data jika kode barang sudah ada; tambah baru jika belum. <strong>Tidak akan dobel</strong>.
-                        </p>
-                      </div>
-                    </label>
-
-                    {/* REPLACE */}
-                    <label
-                      className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition ${
-                        importMode === "replace"
-                          ? "bg-amber-50/90 border-amber-500 ring-1 ring-amber-500/20 shadow-xs"
-                          : "bg-white border-slate-200 hover:border-slate-300"
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="importMode"
-                        value="replace"
-                        checked={importMode === "replace"}
-                        onChange={() => setImportMode("replace")}
-                        className="mt-0.5 text-amber-600 focus:ring-amber-500 cursor-pointer"
-                      />
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-xs font-bold text-slate-800">Ganti Semua (Replace)</span>
-                        </div>
-                        <p className="text-[11px] text-slate-500 leading-tight">
-                          Bersihkan data lama di sistem dan simpan murni hanya data dari file Excel ini.
-                        </p>
-                      </div>
-                    </label>
-
-                    {/* APPEND */}
-                    <label
-                      className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition ${
-                        importMode === "append"
-                          ? "bg-slate-100 border-slate-400 ring-1 ring-slate-400/20 shadow-xs"
-                          : "bg-white border-slate-200 hover:border-slate-300"
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="importMode"
-                        value="append"
-                        checked={importMode === "append"}
-                        onChange={() => setImportMode("append")}
-                        className="mt-0.5 text-slate-600 focus:ring-slate-500 cursor-pointer"
-                      />
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-xs font-bold text-slate-800">Tambah Saja (Append)</span>
-                        </div>
-                        <p className="text-[11px] text-slate-500 leading-tight">
-                          Tambahkan semua baris tanpa mengecek apakah kode barang sudah ada.
-                        </p>
-                      </div>
-                    </label>
-                  </div>
-                </div>
-              )}
-
-              {/* Data Preview Table */}
-              {importPreviewData.length > 0 && (
-                <div>
-                  <div className="flex items-center gap-2 mb-2.5">
-                    <Table2 className="w-4 h-4 text-slate-600" />
-                    <span className="text-xs font-bold text-slate-800">
-                      Pratinjau Data ({importPreviewData.filter((r) => r.kode_barang && r.nama_barang && r.satuan).length} baris valid siap diimpor)
-                    </span>
-                  </div>
-                  <div className="border border-slate-300 rounded-xl overflow-hidden">
-                    <div className="overflow-x-auto max-h-72 overflow-y-auto">
-                      <table className="w-full text-xs border-collapse">
-                        <thead className="sticky top-0 bg-slate-50 z-10">
-                          <tr className="border-b-2 border-slate-300 text-slate-700">
-                            <th className="border-r border-slate-300 px-2 py-2 text-center w-8 font-bold">#</th>
-                            <th className="border-r border-slate-300 px-3 py-2 text-left font-bold whitespace-nowrap">Status</th>
-                            <th className="border-r border-slate-300 px-3 py-2 text-left font-bold whitespace-nowrap">Kode Barang</th>
-                            <th className="border-r border-slate-300 px-3 py-2 text-left font-bold min-w-[180px]">Nama Barang</th>
-                            <th className="border-r border-slate-300 px-2 py-2 text-center font-bold">Satuan</th>
-                            <th className="border-r border-slate-300 px-2 py-2 text-center font-bold whitespace-nowrap">Tahun</th>
-                            <th className="border-r border-slate-300 px-2 py-2 text-center font-bold whitespace-nowrap">Tanggal</th>
-                            <th className="border-r border-slate-300 px-2 py-2 text-right font-bold whitespace-nowrap">Saldo Awal Qty</th>
-                            <th className="border-r border-slate-300 px-2 py-2 text-right font-bold whitespace-nowrap">Tambah Qty</th>
-                            <th className="border-r border-slate-300 px-2 py-2 text-right font-bold whitespace-nowrap">Kurang Qty</th>
-                            <th className="px-2 py-2 text-left font-bold">Keterangan</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-200 bg-white">
-                          {importPreviewData.map((row, idx) => {
-                            const isValid = !!(row.kode_barang && row.nama_barang && row.satuan);
-                            return (
-                              <tr
-                                key={idx}
-                                className={`${isValid ? "hover:bg-slate-50/70" : "bg-amber-50/60"} transition-colors`}
-                              >
-                                <td className="border-r border-slate-200 px-2 py-1.5 text-center text-slate-500">{idx + 1}</td>
-                                <td className="border-r border-slate-200 px-3 py-1.5 text-center">
-                                  {isValid ? (
-                                    <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
-                                      <CheckCircle2 className="w-2.5 h-2.5" />Valid
-                                    </span>
-                                  ) : (
-                                    <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
-                                      <AlertTriangle className="w-2.5 h-2.5" />Error
-                                    </span>
-                                  )}
-                                </td>
-                                <td className="border-r border-slate-200 px-3 py-1.5 text-slate-700 whitespace-nowrap">
-                                  {row.kode_barang || <span className="text-rose-400 italic">kosong</span>}
-                                </td>
-                                <td className="border-r border-slate-200 px-3 py-1.5 text-slate-800 font-medium">
-                                  {row.nama_barang || <span className="text-rose-400 italic">kosong</span>}
-                                </td>
-                                <td className="border-r border-slate-200 px-2 py-1.5 text-center">
-                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-xs">
-                                    {row.satuan || "-"}
-                                  </span>
-                                </td>
-                                <td className="border-r border-slate-200 px-2 py-1.5 text-center">{row.tahun || "-"}</td>
-                                <td className="border-r border-slate-200 px-2 py-1.5 text-center text-slate-600 whitespace-nowrap text-xs">{formatTanggal(row.tanggal) || "-"}</td>
-                                <td className="border-r border-slate-200 px-2 py-1.5 text-right text-slate-700 tabular-nums">{formatQty(row.saldo_awal_qty)}</td>
-                                <td className="border-r border-slate-200 px-2 py-1.5 text-right text-slate-700 tabular-nums">{formatQty(row.tambah_qty)}</td>
-                                <td className="border-r border-slate-200 px-2 py-1.5 text-right text-slate-700 tabular-nums">{formatQty(row.kurang_qty)}</td>
-                                <td className="px-2 py-1.5 text-slate-500 text-xs">{row.keterangan || "-"}</td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Footer */}
-            <div className="flex items-center justify-between px-6 py-4 border-t border-slate-200 bg-slate-50 rounded-b-2xl">
-              <div className="text-xs text-slate-500">
-                {importPreviewData.length > 0 && (
-                  <>
-                    <strong className="text-emerald-700 font-bold">
-                      {importPreviewData.filter((r) => r.kode_barang && r.nama_barang && r.satuan).length}
-                    </strong>{" "}
-                    baris valid siap diimpor
-                    {importSkippedCategories > 0 && (
-                      <span className="text-slate-500 ml-1">
-                        &middot; {importSkippedCategories} baris kategori dilewati
-                      </span>
-                    )}
-                    {importErrors.length > 0 && (
-                      <>
-                        {" \u00b7 "}
-                        <strong className="text-amber-700">{importErrors.length}</strong> peringatan dilewati
-                      </>
-                    )}
-                  </>
-                )}
-              </div>
-              <div className="flex items-center gap-3">
-                <button
-                  onClick={() => {
-                    setIsImportModalOpen(false);
-                    setImportPreviewData([]);
-                    setImportErrors([]);
-                    setImportFileName("");
-                    setImportSkippedCategories(0);
-                  }}
-                  disabled={importSubmitting}
-                  className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-white transition cursor-pointer disabled:opacity-50"
-                >
-                  Batal
-                </button>
-                <button
-                  onClick={handleImportSubmit}
-                  disabled={
-                    importSubmitting ||
-                    importParsing ||
-                    importPreviewData.filter((r) => r.kode_barang && r.nama_barang && r.satuan).length === 0
-                  }
-                  className="flex items-center gap-2 px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {importSubmitting ? (
-                    <><RefreshCw className="w-3.5 h-3.5 animate-spin" /><span>Mengimpor...</span></>
-                  ) : (
-                    <><Upload className="w-3.5 h-3.5" /><span>Import {importPreviewData.filter((r) => r.kode_barang && r.nama_barang && r.satuan).length} Data</span></>
-                  )}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

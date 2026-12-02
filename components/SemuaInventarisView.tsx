@@ -1,5 +1,12 @@
 "use client";
 
+import { mergeRoomNames } from "@/lib/ruangan";
+import { uniqueYears, yearOptions } from "@/lib/years";
+import { FilterSelect, FormSelect } from "@/components/ui/Select";
+import { todayLocal } from "@/lib/date";
+import { isAdminRole, type UserAccount } from "@/types/user";
+import { getStoredUser } from "@/lib/session";
+import { useSubmitGuard } from "@/lib/useSubmitGuard";
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import {
   Layers,
@@ -8,23 +15,18 @@ import {
   Search,
   RotateCcw,
   Download,
-  FileSpreadsheet,
   Plus,
   ChevronLeft,
   ChevronRight,
   ChevronDown,
-  RefreshCcw,
   Eye,
   Pencil,
   Trash2,
   MoreVertical,
   X,
-  Calendar,
-  Building,
   CheckCircle2,
   CheckSquare,
   AlertTriangle,
-  Loader2,
 } from "lucide-react";
 import {
   fetchAsetBarang,
@@ -39,12 +41,15 @@ import {
   updateAsetKendaraan,
   deleteAsetKendaraan,
   createAsetTidakTerpakai,
+  getApiErrorMessage,
 } from "@/services/api";
 import KeteranganDropdownCell from "./KeteranganDropdownCell";
 import KeteranganFormInput from "./KeteranganFormInput";
 import TablePemegangCombobox from "./TablePemegangCombobox";
 import { getItemPemegang, saveItemPemegang, parseKet } from "@/services/photoHelper";
 import { exportToExcel } from "@/services/excelExportHelper";
+import { extractList } from "@/lib/apiData";
+import type { ApiAsetBarang, ApiAsetKendaraan } from "@/types/api";
 
 export interface UnifiedInventarisItem {
   id: string;
@@ -57,12 +62,12 @@ export interface UnifiedInventarisItem {
   noPolisi: string;
   kode_pegawai?: string;
   pemegang: string;
-  pegawai?: any;
+  pegawai?: PegawaiItem | null;
   tahun: number | string;
   ukuran: string;
   bahan: string;
   asal: string;
-  kondisi: "Baik" | "Rusak" | "Rusak Berat" | "Aset Tidak Terpakai";
+  kondisi: "Baik" | "Rusak" | "Rusak Berat" | "Aset Non-Aktif";
   jumlah: number;
   nilai: number;
   ket: string;
@@ -74,148 +79,12 @@ export interface UnifiedInventarisItem {
   noRangka: string;
 }
 
-import { UserAccount } from "./LoginView";
 
 interface SemuaInventarisViewProps {
   currentUser?: UserAccount | null;
-  onOpenImportModal?: () => void;
 }
 
-const PRESET_RUANGAN = [
-  "Ruang Perencanaan dan Program",
-  "Koprasi Disnakertran",
-  "Ruang TU. Kepegawaian",
-  "Ruang Kepala Dinas",
-  "Ruang Sekretaris",
-  "Ruang Staf Kepala Dinas",
-  "Ruang Tunggu Tamu",
-  "Ruang Darma Wanita",
-  "Ruang Kasubag TU Umum",
-  "Ruang Kasubag Keuangan & Staf",
-  "Ruang Staf TU Umum",
-  "Lobi",
-  "Ruang Unit Layanan Disabilitas (ULD)",
-  "Mushola",
-  "Ruang Kasi Transmigrasi",
-  "Ruang Kabid Transmigrasi",
-  "Ruang Kerja Staf Transmigrasi",
-  "Ruang Kabid P4 TK",
-  "Ruang Kasi & Staf P4 TK",
-  "Nursery Room",
-];
 
-// FILTER SELECT DROPDOWN
-function FilterSelectDropdown({
-  value,
-  onChange,
-  options,
-  defaultLabel,
-  searchPlaceholder = "Cari...",
-  searchable = false,
-}: {
-  value: string;
-  onChange: (val: string) => void;
-  options: { label: string; value: string }[];
-  defaultLabel: string;
-  searchPlaceholder?: string;
-  searchable?: boolean;
-}) {
-  const [isOpen, setIsOpen] = useState(false);
-  const [search, setSearch] = useState("");
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  const selectedItem = options.find((opt) => opt.value.toLowerCase() === value.toLowerCase());
-  const displayLabel = selectedItem ? selectedItem.label : defaultLabel;
-  const filtered = options.filter((opt) =>
-    opt.label.toLowerCase().includes(search.toLowerCase())
-  );
-
-  return (
-    <div ref={containerRef} className="relative">
-      <button
-        type="button"
-        onClick={() => {
-          setIsOpen(!isOpen);
-          setSearch("");
-        }}
-        className={`px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center justify-between gap-2 min-w-[140px] transition-all cursor-pointer ${
-          value && value !== "semua"
-            ? "bg-blue-50/80 border-blue-300 text-blue-800 shadow-2xs"
-            : "bg-slate-50/80 border-slate-200 text-slate-700 hover:bg-slate-100/80"
-        }`}
-      >
-        <span className="truncate">{displayLabel}</span>
-        <ChevronDown
-          className={`w-3.5 h-3.5 text-slate-500 shrink-0 transition-transform duration-150 ${
-            isOpen ? "rotate-180" : ""
-          }`}
-        />
-      </button>
-
-      {isOpen && (
-        <div className="absolute left-0 mt-1 w-52 bg-white border border-slate-200 rounded-xl shadow-xl z-50 p-1.5 animate-in fade-in zoom-in-95 duration-100">
-          {searchable && (
-            <div className="mb-1 pb-1 border-b border-slate-100">
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={searchPlaceholder}
-                className="w-full px-2 py-1 text-xs bg-slate-50 rounded-md border border-slate-200 focus:outline-none focus:border-blue-500"
-                autoFocus
-              />
-            </div>
-          )}
-
-          <div className="max-h-52 overflow-y-auto space-y-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                onChange("semua");
-                setIsOpen(false);
-              }}
-              className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
-                !value || value === "semua"
-                  ? "bg-blue-50 text-blue-700 font-bold"
-                  : "text-slate-700 hover:bg-slate-50"
-              }`}
-            >
-              {defaultLabel}
-            </button>
-
-            {filtered.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => {
-                  onChange(opt.value);
-                  setIsOpen(false);
-                }}
-                className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
-                  opt.value.toLowerCase() === value.toLowerCase()
-                    ? "bg-blue-50 text-blue-700 font-bold"
-                    : "text-slate-700 hover:bg-slate-50"
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
 
 // INLINE TABLE ROOM COMBOBOX
 function TableRoomCombobox({
@@ -312,12 +181,12 @@ function TableRoomCombobox({
               }}
               className="w-full text-left px-2.5 py-2 text-xs rounded-lg bg-blue-50 text-blue-700 font-bold hover:bg-blue-100 transition-colors mb-1 cursor-pointer"
             >
-              + Gunakan Ruangan "{inputValue.trim()}"
+              + Gunakan Ruangan &quot;{inputValue.trim()}&quot;
             </button>
           )}
           {filtered.length === 0 ? (
             <div className="px-2.5 py-1.5 text-xs text-slate-400 italic">
-              Tekan Enter untuk menyimpan "{inputValue}".
+              Tekan Enter untuk menyimpan &quot;{inputValue}&quot;.
             </div>
           ) : (
             filtered.map((opt) => {
@@ -355,8 +224,8 @@ function TableKondisiDropdown({
   value,
   onChange,
 }: {
-  value: "Baik" | "Rusak" | "Rusak Berat" | "Aset Tidak Terpakai" | string;
-  onChange: (val: "Baik" | "Rusak" | "Rusak Berat" | "Aset Tidak Terpakai") => void;
+  value: "Baik" | "Rusak" | "Rusak Berat" | "Aset Non-Aktif" | string;
+  onChange: (val: "Baik" | "Rusak" | "Rusak Berat" | "Aset Non-Aktif") => void;
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -371,11 +240,11 @@ function TableKondisiDropdown({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  const options: { label: string; value: "Baik" | "Rusak" | "Rusak Berat" | "Aset Tidak Terpakai" }[] = [
+  const options: { label: string; value: "Baik" | "Rusak" | "Rusak Berat" | "Aset Non-Aktif" }[] = [
     { label: "Baik", value: "Baik" },
     { label: "Rusak", value: "Rusak" },
     { label: "Rusak Berat", value: "Rusak Berat" },
-    { label: "Aset Tidak Terpakai", value: "Aset Tidak Terpakai" },
+    { label: "Aset Non-Aktif", value: "Aset Non-Aktif" },
   ];
 
   return (
@@ -426,245 +295,14 @@ function TableKondisiDropdown({
   );
 }
 
-// CUSTOM SELECT DROPDOWN COMPONENT
-function CustomSelect({
-  value,
-  onChange,
-  options,
-  placeholder = "Pilih...",
-}: {
-  value: string;
-  onChange: (val: string) => void;
-  options: { label: string; value: string }[];
-  placeholder?: string;
-}) {
-  const [isOpen, setIsOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  const selectedOption = options.find((opt) => opt.value === value);
-
-  return (
-    <div ref={containerRef} className="relative w-full">
-      <button
-        type="button"
-        onClick={() => setIsOpen((prev) => !prev)}
-        className="w-full h-9 pl-3 pr-7 bg-white border border-slate-200 hover:border-slate-300 rounded-xl text-xs font-medium text-slate-800 text-left focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all shadow-2xs cursor-pointer relative flex items-center"
-      >
-        <span className={`block truncate ${selectedOption ? "text-slate-800" : "text-slate-400"}`}>
-          {selectedOption ? selectedOption.label : placeholder}
-        </span>
-        <ChevronDown
-          className={`w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none transition-transform duration-200 ${
-            isOpen ? "rotate-180" : ""
-          }`}
-        />
-      </button>
-
-      {isOpen && (
-        <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl z-50 max-h-48 overflow-y-auto p-1.5 animate-in fade-in zoom-in-95 duration-100">
-          {options.map((opt) => {
-            const isSelected = opt.value === value;
-            return (
-              <div
-                key={opt.value}
-                onClick={() => {
-                  onChange(opt.value);
-                  setIsOpen(false);
-                }}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors flex items-center justify-between ${
-                  isSelected
-                    ? "bg-blue-50 text-blue-700 font-bold"
-                    : "text-slate-700 hover:bg-slate-50"
-                }`}
-              >
-                <span>{opt.label}</span>
-                {isSelected && <span className="text-blue-600 font-bold text-xs">✓</span>}
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// SEARCHABLE DROPDOWN COMPONENT (SAME DESIGN AS CUSTOM SELECT WITH INTEGRATED SEARCH)
-function SearchableDropdown({
-  value,
-  onChange,
-  options,
-  placeholder = "Pilih...",
-  searchPlaceholder = "Cari...",
-  allowCustom = false,
-}: {
-  value: string;
-  onChange: (val: string) => void;
-  options: { label: string; value: string; sublabel?: string }[];
-  placeholder?: string;
-  searchPlaceholder?: string;
-  allowCustom?: boolean;
-}) {
-  const [isOpen, setIsOpen] = useState(false);
-  const [searchTerm, setSearchTerm] = useState("");
-  const containerRef = useRef<HTMLDivElement>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false);
-        setSearchTerm("");
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  useEffect(() => {
-    if (isOpen && searchInputRef.current) {
-      setTimeout(() => searchInputRef.current?.focus(), 50);
-    }
-  }, [isOpen]);
-
-  const selectedOption = options.find((opt) => opt.value === value || opt.label === value);
-
-  const filteredOptions = options.filter((opt) => {
-    const term = searchTerm.toLowerCase();
-    return (
-      opt.label.toLowerCase().includes(term) ||
-      (opt.sublabel && opt.sublabel.toLowerCase().includes(term))
-    );
-  });
-
-  return (
-    <div ref={containerRef} className="relative w-full">
-      <button
-        type="button"
-        onClick={() => {
-          setIsOpen((prev) => !prev);
-          setSearchTerm("");
-        }}
-        className="w-full h-9 pl-3 pr-7 bg-white border border-slate-200 hover:border-slate-300 rounded-xl text-xs font-medium text-slate-800 text-left focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all shadow-2xs cursor-pointer relative flex items-center"
-      >
-        <span className={`block truncate ${value && value !== "-" ? "text-slate-800" : "text-slate-400"}`}>
-          {selectedOption ? selectedOption.label : (value && value !== "-" ? value : placeholder)}
-        </span>
-        <ChevronDown
-          className={`w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none transition-transform duration-200 ${
-            isOpen ? "rotate-180" : ""
-          }`}
-        />
-      </button>
-
-      {isOpen && (
-        <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl z-50 p-1.5 animate-in fade-in zoom-in-95 duration-100 flex flex-col max-h-56">
-          <div className="relative mb-1 px-0.5">
-            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder={searchPlaceholder}
-              className="w-full h-7 pl-7 pr-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 placeholder-slate-400 focus:outline-none focus:border-blue-500 focus:bg-white transition-all"
-            />
-          </div>
-
-          <div className="overflow-y-auto max-h-40 space-y-0.5 pr-0.5">
-            {value && value !== "-" && (
-              <div
-                onClick={() => {
-                  onChange("-");
-                  setIsOpen(false);
-                  setSearchTerm("");
-                }}
-                className="px-2.5 py-1.5 rounded-lg text-xs text-rose-600 hover:bg-rose-50 cursor-pointer font-medium transition-colors"
-              >
-                Hapus Pilihan (Kosongkan)
-              </div>
-            )}
-
-            {allowCustom && searchTerm.trim() && !options.some((o) => o.value.toLowerCase() === searchTerm.trim().toLowerCase()) && (
-              <div
-                onClick={() => {
-                  onChange(searchTerm.trim());
-                  setIsOpen(false);
-                  setSearchTerm("");
-                }}
-                className="px-2.5 py-1.5 rounded-lg text-xs bg-blue-50 text-blue-700 font-bold hover:bg-blue-100 cursor-pointer transition-colors"
-              >
-                + Gunakan "{searchTerm.trim()}"
-              </div>
-            )}
-
-            {filteredOptions.length === 0 && (!allowCustom || !searchTerm.trim()) ? (
-              <div className="px-2.5 py-2 text-xs text-slate-400 text-center italic">
-                Tidak ada pilihan
-              </div>
-            ) : (
-              filteredOptions.map((opt) => {
-                const isSelected = opt.value === value || opt.label === value;
-                return (
-                  <div
-                    key={opt.value}
-                    onClick={() => {
-                      onChange(opt.value);
-                      setIsOpen(false);
-                      setSearchTerm("");
-                    }}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors flex items-center justify-between ${
-                      isSelected
-                        ? "bg-blue-50 text-blue-700 font-bold"
-                        : "text-slate-700 hover:bg-slate-50"
-                    }`}
-                  >
-                    <div className="truncate">
-                      <span>{opt.label}</span>
-                      {opt.sublabel && (
-                        <span className="text-[10px] text-slate-400 ml-1.5 font-normal">
-                          ({opt.sublabel})
-                        </span>
-                      )}
-                    </div>
-                    {isSelected && <span className="text-blue-600 font-bold text-xs shrink-0 ml-1">✓</span>}
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
 
 export default function SemuaInventarisView({
   currentUser,
-  onOpenImportModal,
 }: SemuaInventarisViewProps) {
-  // Check Admin role (from prop or session storage fallback)
-  const activeRole =
-    currentUser?.role ||
-    (typeof window !== "undefined"
-      ? (() => {
-          try {
-            return JSON.parse(sessionStorage.getItem("inventaris_current_user") || "{}")?.role;
-          } catch {
-            return undefined;
-          }
-        })()
-      : undefined);
-  const isAdmin = activeRole === "Admin" || activeRole === "Super Admin";
+  // Role dari props, fallback ke sesi tersimpan
+  const activeRole = currentUser?.role ?? getStoredUser()?.role;
+  const isAdmin = isAdminRole(activeRole);
 
   const [items, setItems] = useState<UnifiedInventarisItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -800,30 +438,21 @@ export default function SemuaInventarisView({
       }
 
       if (resPegawai) {
-        const rawPegawai = (resPegawai as any)?.data ?? resPegawai ?? [];
-        setPegawaiList(Array.isArray(rawPegawai) ? rawPegawai : []);
+        setPegawaiList(extractList<PegawaiItem>(resPegawai));
       }
 
-      const rawBarangList = Array.isArray(resBarang?.data)
-        ? resBarang.data
-        : Array.isArray(resBarang?.data?.data)
-        ? resBarang.data.data
-        : [];
+      const rawBarangList = extractList<ApiAsetBarang>(resBarang);
 
-      const rawKendaraanList = Array.isArray(resKendaraan?.data)
-        ? resKendaraan.data
-        : Array.isArray(resKendaraan?.data?.data)
-        ? resKendaraan.data.data
-        : [];
+      const rawKendaraanList = extractList<ApiAsetKendaraan>(resKendaraan);
 
-      const barangMapped: UnifiedInventarisItem[] = rawBarangList.map((item: any) => ({
+      const barangMapped: UnifiedInventarisItem[] = rawBarangList.map((item) => ({
         id: item.kode_barang || String(Math.random()),
         jenis: "Barang",
         kodeAset: item.kode_barang || "-",
         namaAset: item.nama_barang || "-",
         nomorRegister: item.nomor_register || "-",
         merkType: item.merk_type || item.merk || "-",
-        ruangan: item.ruangan?.nama_ruangan || item.nama_ruangan || (typeof item.ruangan === "string" ? item.ruangan : item.id_ruangan) || "-",
+        ruangan: item.ruangan || item.nama_ruangan || item.id_ruangan || "-",
         noPolisi: "-",
         kode_pegawai: item.kode_pegawai || undefined,
         pemegang: item.pegawai?.nama_pegawai || item.pemegang || item.pemakai || getItemPemegang(item.kode_barang, "-"),
@@ -832,7 +461,7 @@ export default function SemuaInventarisView({
         ukuran: item.ukuran || "-",
         bahan: item.bahan || "-",
         asal: item.asal || "-",
-        kondisi: item.kondisi || "Baik",
+        kondisi: (item.kondisi || "Baik") as UnifiedInventarisItem["kondisi"],
         jumlah: Number(item.jumlah) || 1,
         nilai: Number(item.harga || item.nilai) || 0,
         ket: item.ket || "",
@@ -843,7 +472,7 @@ export default function SemuaInventarisView({
         noRangka: "-",
       }));
 
-      const kendaraanMapped: UnifiedInventarisItem[] = rawKendaraanList.map((item: any) => ({
+      const kendaraanMapped: UnifiedInventarisItem[] = rawKendaraanList.map((item) => ({
         id: item.kode_aset_kendaraan || String(Math.random()),
         jenis: "Kendaraan",
         kodeAset: item.kode_aset_kendaraan || "-",
@@ -859,7 +488,7 @@ export default function SemuaInventarisView({
         ukuran: item.ukuran || "-",
         bahan: item.bahan || "-",
         asal: item.asal_usul || item.asal || "-",
-        kondisi: item.kondisi || "Baik",
+        kondisi: (item.kondisi || "Baik") as UnifiedInventarisItem["kondisi"],
         jumlah: Number(item.jumlah) || 1,
         nilai: Number(item.nilai) || 0,
         ket: item.ket || "",
@@ -927,7 +556,14 @@ export default function SemuaInventarisView({
       nilai: Number(itemToUpdate.nilai),
       ket: itemToUpdate.ket,
     };
-    await updateAsetBarang(itemToUpdate.kodeAset, payload).catch(() => null);
+    try {
+      await updateAsetBarang(itemToUpdate.kodeAset, payload);
+    } catch (err) {
+      // Gagal di server: tampilkan error & kembalikan tampilan ke data sebenarnya
+      showToast(getApiErrorMessage(err, "Gagal menyimpan perubahan ke server."));
+      loadAllData();
+      return;
+    }
     showToast(`Ruangan berhasil diubah menjadi "${newRuangan}"`);
   };
 
@@ -972,12 +608,12 @@ export default function SemuaInventarisView({
   // Quick Inline Change: Kondisi
   const handleQuickChangeKondisi = async (
     id: string,
-    newKondisi: "Baik" | "Rusak" | "Rusak Berat" | "Aset Tidak Terpakai"
+    newKondisi: "Baik" | "Rusak" | "Rusak Berat" | "Aset Non-Aktif"
   ) => {
     const itemToUpdate = items.find((b) => b.id === id);
     if (!itemToUpdate) return;
 
-    if (newKondisi === "Aset Tidak Terpakai") {
+    if (newKondisi === "Aset Non-Aktif") {
       try {
         await createAsetTidakTerpakai({
           jenis_aset: itemToUpdate.jenis,
@@ -991,26 +627,23 @@ export default function SemuaInventarisView({
           ukuran: itemToUpdate.ukuran || "-",
           bahan: itemToUpdate.bahan || "-",
           asal: itemToUpdate.asal || "-",
-          kondisi: "Aset Tidak Terpakai",
+          kondisi: "Aset Non-Aktif",
           jumlah: itemToUpdate.jumlah,
           alasan_penarikan: "Rusak Berat",
-          tanggal_penarikan: new Date().toISOString().slice(0, 10),
+          tanggal_penarikan: todayLocal(),
           status: "Diarsipkan",
           nilai_aset: itemToUpdate.nilai * itemToUpdate.jumlah,
           ket: itemToUpdate.ket || `Dipindahkan dari ${itemToUpdate.jenis}`,
         });
 
-        if (itemToUpdate.jenis === "Barang") {
-          await deleteAsetBarang(itemToUpdate.kodeAset).catch(() => null);
-        } else {
-          await deleteAsetKendaraan(itemToUpdate.kodeAset).catch(() => null);
-        }
       } catch (err) {
-        console.warn("API transfer error, doing local transfer", err);
+        showToast(getApiErrorMessage(err, "Gagal memindahkan aset ke Aset Non-Aktif."));
+        return;
       }
 
       setItems((prev) => prev.filter((item) => item.id !== id));
-      showToast(`${itemToUpdate.jenis} (${itemToUpdate.namaAset}) berhasil dipindahkan ke Aset Tidak Terpakai!`);
+      showToast(`${itemToUpdate.jenis} (${itemToUpdate.namaAset}) berhasil dipindahkan ke Aset Non-Aktif!`);
+      loadAllData(); // perbarui jumlah & daftar dari server
       return;
     }
 
@@ -1020,58 +653,7 @@ export default function SemuaInventarisView({
 
     if (itemToUpdate.jenis === "Barang") {
       const matchedRoom = ruanganList.find((r) => r.nama_ruangan === itemToUpdate.ruangan);
-      await updateAsetBarang(itemToUpdate.kodeAset, {
-        nama_barang: itemToUpdate.namaAset,
-        nomor_register: itemToUpdate.nomorRegister,
-        merk_type: itemToUpdate.merkType,
-        ruangan: itemToUpdate.ruangan,
-        id_ruangan: matchedRoom ? matchedRoom.id_ruangan : undefined,
-        pemegang: itemToUpdate.pemegang,
-        kode_pegawai: itemToUpdate.kode_pegawai || undefined,
-        tahun: Number(itemToUpdate.tahun) || 0,
-        ukuran: itemToUpdate.ukuran,
-        bahan: itemToUpdate.bahan,
-        asal: itemToUpdate.asal,
-        kondisi: newKondisi,
-        jumlah: Number(itemToUpdate.jumlah) || 1,
-        nilai: Number(itemToUpdate.nilai) || 0,
-        ket: itemToUpdate.ket,
-      }).catch(() => null);
-    } else {
-      await updateAsetKendaraan(itemToUpdate.kodeAset, {
-        nama_kendaraan: itemToUpdate.namaAset,
-        tahun: Number(itemToUpdate.tahun) || 0,
-        register: itemToUpdate.nomorRegister,
-        merk_type: itemToUpdate.merkType,
-        pemegang: itemToUpdate.pemegang,
-        kode_pegawai: itemToUpdate.kode_pegawai || undefined,
-        no_polisi: itemToUpdate.noPolisi,
-        no_mesin: itemToUpdate.noMesin || "-",
-        no_bpkb: itemToUpdate.noBpkb || "-",
-        pabrik: itemToUpdate.pabrik || "-",
-        no_rangka: itemToUpdate.noRangka || "-",
-        bahan: itemToUpdate.bahan,
-        ukuran: itemToUpdate.ukuran,
-        asal: itemToUpdate.asal,
-        kondisi: newKondisi,
-        jumlah: Number(itemToUpdate.jumlah) || 1,
-        nilai: Number(itemToUpdate.nilai) || 0,
-        ket: itemToUpdate.ket,
-      }).catch(() => null);
-    }
-    showToast(`Kondisi ${itemToUpdate.namaAset} diubah menjadi "${newKondisi}"`);
-  };
-
-  // Quick Inline Change: Keterangan
-  const handleUpdateItemKet = async (id: string, newFormattedKet: string) => {
-    setItems((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, ket: newFormattedKet } : item))
-    );
-
-    const itemToUpdate = items.find((b) => b.id === id);
-    if (itemToUpdate) {
-      if (itemToUpdate.jenis === "Barang") {
-        const matchedRoom = ruanganList.find((r) => r.nama_ruangan === itemToUpdate.ruangan);
+      try {
         await updateAsetBarang(itemToUpdate.kodeAset, {
           nama_barang: itemToUpdate.namaAset,
           nomor_register: itemToUpdate.nomorRegister,
@@ -1080,16 +662,23 @@ export default function SemuaInventarisView({
           id_ruangan: matchedRoom ? matchedRoom.id_ruangan : undefined,
           pemegang: itemToUpdate.pemegang,
           kode_pegawai: itemToUpdate.kode_pegawai || undefined,
-          tahun: Number(itemToUpdate.tahun),
+          tahun: Number(itemToUpdate.tahun) || 0,
           ukuran: itemToUpdate.ukuran,
           bahan: itemToUpdate.bahan,
           asal: itemToUpdate.asal,
-          kondisi: itemToUpdate.kondisi,
-          jumlah: Number(itemToUpdate.jumlah),
-          nilai: Number(itemToUpdate.nilai),
-          ket: newFormattedKet,
-        }).catch(() => null);
-      } else {
+          kondisi: newKondisi,
+          jumlah: Number(itemToUpdate.jumlah) || 1,
+          nilai: Number(itemToUpdate.nilai) || 0,
+          ket: itemToUpdate.ket,
+        });
+      } catch (err) {
+        // Gagal di server: tampilkan error & kembalikan tampilan ke data sebenarnya
+        showToast(getApiErrorMessage(err, "Gagal menyimpan perubahan ke server."));
+        loadAllData();
+        return;
+      }
+    } else {
+      try {
         await updateAsetKendaraan(itemToUpdate.kodeAset, {
           nama_kendaraan: itemToUpdate.namaAset,
           tahun: Number(itemToUpdate.tahun) || 0,
@@ -1105,22 +694,97 @@ export default function SemuaInventarisView({
           bahan: itemToUpdate.bahan,
           ukuran: itemToUpdate.ukuran,
           asal: itemToUpdate.asal,
-          kondisi: itemToUpdate.kondisi,
+          kondisi: newKondisi,
           jumlah: Number(itemToUpdate.jumlah) || 1,
           nilai: Number(itemToUpdate.nilai) || 0,
-          ket: newFormattedKet,
-        }).catch(() => null);
+          ket: itemToUpdate.ket,
+        });
+      } catch (err) {
+        // Gagal di server: tampilkan error & kembalikan tampilan ke data sebenarnya
+        showToast(getApiErrorMessage(err, "Gagal menyimpan perubahan ke server."));
+        loadAllData();
+        return;
+      }
+    }
+    showToast(`Kondisi ${itemToUpdate.namaAset} diubah menjadi "${newKondisi}"`);
+  };
+
+  // Quick Inline Change: Keterangan
+  const handleUpdateItemKet = async (id: string, newFormattedKet: string) => {
+    setItems((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, ket: newFormattedKet } : item))
+    );
+
+    const itemToUpdate = items.find((b) => b.id === id);
+    if (itemToUpdate) {
+      if (itemToUpdate.jenis === "Barang") {
+        const matchedRoom = ruanganList.find((r) => r.nama_ruangan === itemToUpdate.ruangan);
+        try {
+          await updateAsetBarang(itemToUpdate.kodeAset, {
+            nama_barang: itemToUpdate.namaAset,
+            nomor_register: itemToUpdate.nomorRegister,
+            merk_type: itemToUpdate.merkType,
+            ruangan: itemToUpdate.ruangan,
+            id_ruangan: matchedRoom ? matchedRoom.id_ruangan : undefined,
+            pemegang: itemToUpdate.pemegang,
+            kode_pegawai: itemToUpdate.kode_pegawai || undefined,
+            tahun: Number(itemToUpdate.tahun),
+            ukuran: itemToUpdate.ukuran,
+            bahan: itemToUpdate.bahan,
+            asal: itemToUpdate.asal,
+            kondisi: itemToUpdate.kondisi,
+            jumlah: Number(itemToUpdate.jumlah),
+            nilai: Number(itemToUpdate.nilai),
+            ket: newFormattedKet,
+          });
+        } catch (err) {
+          // Gagal di server: tampilkan error & kembalikan tampilan ke data sebenarnya
+          showToast(getApiErrorMessage(err, "Gagal menyimpan perubahan ke server."));
+          loadAllData();
+          return;
+        }
+      } else {
+        try {
+          await updateAsetKendaraan(itemToUpdate.kodeAset, {
+            nama_kendaraan: itemToUpdate.namaAset,
+            tahun: Number(itemToUpdate.tahun) || 0,
+            register: itemToUpdate.nomorRegister,
+            merk_type: itemToUpdate.merkType,
+            pemegang: itemToUpdate.pemegang,
+            kode_pegawai: itemToUpdate.kode_pegawai || undefined,
+            no_polisi: itemToUpdate.noPolisi,
+            no_mesin: itemToUpdate.noMesin || "-",
+            no_bpkb: itemToUpdate.noBpkb || "-",
+            pabrik: itemToUpdate.pabrik || "-",
+            no_rangka: itemToUpdate.noRangka || "-",
+            bahan: itemToUpdate.bahan,
+            ukuran: itemToUpdate.ukuran,
+            asal: itemToUpdate.asal,
+            kondisi: itemToUpdate.kondisi,
+            jumlah: Number(itemToUpdate.jumlah) || 1,
+            nilai: Number(itemToUpdate.nilai) || 0,
+            ket: newFormattedKet,
+          });
+        } catch (err) {
+          // Gagal di server: tampilkan error & kembalikan tampilan ke data sebenarnya
+          showToast(getApiErrorMessage(err, "Gagal menyimpan perubahan ke server."));
+          loadAllData();
+          return;
+        }
       }
     }
     showToast("Keterangan & foto berhasil diperbarui!");
   };
 
   // Handle Save Edit Modal
-  const handleSaveEdit = async (e: React.FormEvent) => {
+  // Cegah klik/submit ganda yang bisa membuat data dobel
+  const guardSubmit = useSubmitGuard();
+
+  const handleSaveEdit = guardSubmit(async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingItem) return;
 
-    if (editingItem.kondisi === "Aset Tidak Terpakai") {
+    if (editingItem.kondisi === "Aset Non-Aktif") {
       try {
         await createAsetTidakTerpakai({
           jenis_aset: editingItem.jenis,
@@ -1134,26 +798,23 @@ export default function SemuaInventarisView({
           ukuran: editingItem.ukuran,
           bahan: editingItem.bahan,
           asal: editingItem.asal,
-          kondisi: "Aset Tidak Terpakai",
+          kondisi: "Aset Non-Aktif",
           jumlah: editingItem.jumlah,
           alasan_penarikan: "Rusak Berat",
-          tanggal_penarikan: new Date().toISOString().slice(0, 10),
+          tanggal_penarikan: todayLocal(),
           status: "Diarsipkan",
           nilai_aset: editingItem.nilai * editingItem.jumlah,
           ket: editingItem.ket || `Dipindahkan dari ${editingItem.jenis}`,
         });
 
-        if (editingItem.jenis === "Barang") {
-          await deleteAsetBarang(editingItem.kodeAset).catch(() => null);
-        } else {
-          await deleteAsetKendaraan(editingItem.kodeAset).catch(() => null);
-        }
       } catch (err) {
-        console.warn("Transfer error", err);
+        showToast(getApiErrorMessage(err, "Gagal memindahkan aset ke Aset Non-Aktif."));
+        return;
       }
 
       setItems((prev) => prev.filter((i) => i.id !== editingItem.id));
-      showToast(`${editingItem.jenis} (${editingItem.namaAset}) berhasil dipindahkan ke Aset Tidak Terpakai!`);
+      showToast(`${editingItem.jenis} (${editingItem.namaAset}) berhasil dipindahkan ke Aset Non-Aktif!`);
+      loadAllData(); // perbarui jumlah & daftar dari server
       setEditingItem(null);
       return;
     }
@@ -1208,14 +869,9 @@ export default function SemuaInventarisView({
       showToast(`Data ${editingItem.jenis} (${editingItem.namaAset}) berhasil diperbarui!`);
       setEditingItem(null);
     } catch (err) {
-      console.warn("API update error, using local fallback", err);
-      setItems((prev) =>
-        prev.map((item) => (item.id === editingItem.id ? editingItem : item))
-      );
-      showToast(`Data ${editingItem.jenis} (${editingItem.namaAset}) berhasil diperbarui!`);
-      setEditingItem(null);
+      showToast(getApiErrorMessage(err, "Gagal memperbarui data aset."));
     }
-  };
+  });
 
   // Handle Confirm Delete Modal
   const handleConfirmDelete = async () => {
@@ -1236,15 +892,13 @@ export default function SemuaInventarisView({
       showToast(`${deletingItem.jenis} (${deletingItem.namaAset}) berhasil dihapus.`);
       setDeletingItem(null);
     } catch (err) {
-      console.warn("API delete error, using local fallback", err);
-      setItems((prev) => prev.filter((i) => i.id !== deletingItem.id));
-      showToast(`${deletingItem.jenis} (${deletingItem.namaAset}) berhasil dihapus.`);
+      showToast(getApiErrorMessage(err, "Gagal menghapus aset."));
       setDeletingItem(null);
     }
   };
 
   // Handle Submit New Barang
-  const handleCreateBarang = async (e: React.FormEvent) => {
+  const handleCreateBarang = guardSubmit(async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       const matchedRoom = ruanganList.find((r) => r.nama_ruangan === newBarang.ruangan);
@@ -1273,15 +927,14 @@ export default function SemuaInventarisView({
       setIsAddBarangModalOpen(false);
       resetNewBarangForm();
       loadAllData();
-    } catch (err: any) {
+    } catch (err) {
       console.error("Gagal menambah barang:", err);
-      const errMsg = err?.response?.data?.message || "Gagal menambahkan aset barang ke database.";
-      showToast(errMsg);
+      showToast(getApiErrorMessage(err, "Gagal menambahkan aset barang ke database."));
     }
-  };
+  });
 
   // Handle Submit New Kendaraan
-  const handleCreateKendaraan = async (e: React.FormEvent) => {
+  const handleCreateKendaraan = guardSubmit(async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       const payload = {
@@ -1312,43 +965,28 @@ export default function SemuaInventarisView({
       setIsAddKendaraanModalOpen(false);
       resetNewKendaraanForm();
       loadAllData();
-    } catch (err: any) {
+    } catch (err) {
       console.error("Gagal menambah kendaraan:", err);
-      const errMsg = err?.response?.data?.message || "Gagal menambahkan aset kendaraan ke database.";
-      showToast(errMsg);
+      showToast(getApiErrorMessage(err, "Gagal menambahkan aset kendaraan ke database."));
     }
-  };
+  });
 
   // Available room options list
-  const availableRoomOptions = useMemo(() => {
-    const combined = new Set<string>();
-    PRESET_RUANGAN.forEach((r) => combined.add(r));
-    ruanganList.forEach((r) => combined.add(r.nama_ruangan));
-    items.forEach((i) => {
-      if (i.jenis === "Barang" && i.ruangan && i.ruangan !== "-") {
-        combined.add(i.ruangan);
-      }
-    });
-    return Array.from(combined);
-  }, [ruanganList, items]);
+  // Ruangan dari menu Ruangan + ruangan yang dipakai di data aset barang
+  const availableRoomOptions = useMemo(
+    () =>
+      mergeRoomNames(
+        ruanganList.map((r) => r.nama_ruangan),
+        items.filter((i) => i.jenis === "Barang").map((i) => i.ruangan)
+      ),
+    [ruanganList, items]
+  );
 
-  // Dynamic available years
-  const availableYears = useMemo(() => {
-    const currentYear = new Date().getFullYear();
-    const yearsSet = new Set<number>();
-    for (let y = currentYear + 5; y >= 1990; y--) {
-      yearsSet.add(y);
-    }
-    items.forEach((item) => {
-      const parsed = Number(item.tahun);
-      if (!isNaN(parsed) && parsed >= 1900 && parsed <= 2100) {
-        yearsSet.add(parsed);
-      }
-    });
-    return Array.from(yearsSet)
-      .sort((a, b) => b - a)
-      .map((year) => ({ label: String(year), value: String(year) }));
-  }, [items]);
+  // Opsi filter tahun: hanya tahun yang ada di data
+  const availableYears = useMemo(
+    () => yearOptions(uniqueYears(items.map((i) => i.tahun), selectedTahun)),
+    [items, selectedTahun]
+  );
 
   // Filtered List
   const filteredList = useMemo(() => {
@@ -1467,7 +1105,7 @@ export default function SemuaInventarisView({
     ]);
 
     const filterSuffix = selectedJenis !== "semua" ? `_${selectedJenis.toLowerCase()}` : "";
-    const filename = `semua_data_inventaris${filterSuffix}_${new Date().toISOString().slice(0, 10)}`;
+    const filename = `semua_data_inventaris${filterSuffix}_${todayLocal()}`;
 
     exportToExcel({
       filename,
@@ -1483,7 +1121,7 @@ export default function SemuaInventarisView({
     <div className="space-y-6">
       {/* TOAST NOTIFICATION */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 bg-slate-900 text-white px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-2.5 text-xs font-semibold animate-in slide-in-from-bottom-5">
+        <div className="fixed bottom-6 right-6 z-[60] bg-slate-900 text-white px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-2.5 text-xs font-semibold animate-in slide-in-from-bottom-5">
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
           <span>{toastMessage}</span>
         </div>
@@ -1511,15 +1149,7 @@ export default function SemuaInventarisView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 self-end sm:self-auto">
-          {onOpenImportModal && (
-            <button
-              onClick={onOpenImportModal}
-              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-98 text-white rounded-xl text-xs font-semibold flex items-center gap-2 shadow-2xs transition-all cursor-pointer"
-            >
-              <FileSpreadsheet className="w-4 h-4" />
-              <span>Import Excel</span>
-            </button>
-          )}
+
 
           <button
             onClick={handleExportExcel}
@@ -1601,7 +1231,7 @@ export default function SemuaInventarisView({
 
             <div className="flex flex-wrap items-center gap-2">
               {/* Filter Ruangan */}
-              <FilterSelectDropdown
+              <FilterSelect
                 value={selectedRuangan}
                 onChange={(val) => {
                   setSelectedRuangan(val);
@@ -1617,7 +1247,7 @@ export default function SemuaInventarisView({
               />
 
               {/* Filter Jenis */}
-              <FilterSelectDropdown
+              <FilterSelect
                 value={selectedJenis}
                 onChange={(val) => {
                   setSelectedJenis(val);
@@ -1631,7 +1261,7 @@ export default function SemuaInventarisView({
               />
 
               {/* Filter Kondisi */}
-              <FilterSelectDropdown
+              <FilterSelect
                 value={selectedKondisi}
                 onChange={(val) => {
                   setSelectedKondisi(val);
@@ -1642,12 +1272,12 @@ export default function SemuaInventarisView({
                   { label: "Baik", value: "baik" },
                   { label: "Rusak", value: "rusak" },
                   { label: "Rusak Berat", value: "rusak berat" },
-                  { label: "Aset Tidak Terpakai", value: "aset tidak terpakai" },
+                  { label: "Aset Non-Aktif", value: "aset non-aktif" },
                 ]}
               />
 
               {/* Filter Tahun */}
-              <FilterSelectDropdown
+              <FilterSelect
                 value={selectedTahun}
                 onChange={(val) => {
                   setSelectedTahun(val);
@@ -1997,20 +1627,17 @@ export default function SemuaInventarisView({
 
             <div className="flex items-center gap-1.5 text-xs text-slate-500 pl-3 border-l border-slate-200">
               <span>Tampilkan:</span>
-              <select
-                value={perPage}
-                onChange={(e) => {
-                  setPerPage(Number(e.target.value));
+              <FormSelect
+                size="sm"
+                placement="top"
+                className="w-20"
+                value={String(perPage)}
+                onChange={(val) => {
+                  setPerPage(Number(val));
                   setCurrentPage(1);
                 }}
-                className="px-2 py-1 rounded-xl border border-slate-200 bg-white font-bold text-slate-700 cursor-pointer outline-hidden focus:border-blue-500"
-              >
-                <option value={10}>10</option>
-                <option value={25}>25</option>
-                <option value={50}>50</option>
-                <option value={100}>100</option>
-                <option value={500}>500</option>
-              </select>
+                options={[{ label: "10", value: "10" }, { label: "25", value: "25" }, { label: "50", value: "50" }, { label: "100", value: "100" }, { label: "500", value: "500" }]}
+              />
             </div>
           </div>
 
@@ -2220,7 +1847,7 @@ export default function SemuaInventarisView({
                     <label className="block text-[11px] font-bold text-slate-700 mb-1">
                       Ruangan
                     </label>
-                    <SearchableDropdown
+                    <FormSelect searchable clearValue="-"
                       value={editingItem.ruangan}
                       onChange={(val) =>
                         setEditingItem({ ...editingItem, ruangan: val })
@@ -2229,9 +1856,10 @@ export default function SemuaInventarisView({
                         label: r,
                         value: r,
                       }))}
-                      placeholder="Pilih atau cari ruangan..."
-                      searchPlaceholder="Cari nama ruangan..."
-                      allowCustom={true}
+                      placeholder="Pilih atau ketik ruangan..."
+                      allowCustom
+                      customLabel={(t) => `Gunakan ruangan baru "${t}"`}
+                      searchPlaceholder="Cari atau ketik ruangan baru..."
                     />
                   </div>
                 ) : (
@@ -2254,7 +1882,7 @@ export default function SemuaInventarisView({
                   <label className="block text-[11px] font-bold text-slate-700 mb-1">
                     Pemegang / Driver
                   </label>
-                  <SearchableDropdown
+                  <FormSelect searchable clearValue="-"
                     value={editingItem.pemegang}
                     onChange={(val) =>
                       setEditingItem({ ...editingItem, pemegang: val })
@@ -2288,19 +1916,19 @@ export default function SemuaInventarisView({
                   <label className="block text-[11px] font-bold text-slate-700 mb-1">
                     Kondisi
                   </label>
-                  <CustomSelect
+                  <FormSelect
                     value={editingItem.kondisi}
                     onChange={(val) =>
                       setEditingItem({
                         ...editingItem,
-                        kondisi: val as any,
+                        kondisi: val as UnifiedInventarisItem["kondisi"],
                       })
                     }
                     options={[
                       { label: "Baik", value: "Baik" },
                       { label: "Rusak", value: "Rusak" },
                       { label: "Rusak Berat", value: "Rusak Berat" },
-                      { label: "Aset Tidak Terpakai", value: "Aset Tidak Terpakai" },
+                      { label: "Aset Non-Aktif", value: "Aset Non-Aktif" },
                     ]}
                   />
                 </div>
@@ -2573,7 +2201,7 @@ export default function SemuaInventarisView({
                     <label className="block font-semibold text-slate-700 mb-1.5 text-xs">
                       Ruangan
                     </label>
-                    <SearchableDropdown
+                    <FormSelect searchable clearValue="-"
                       value={newBarang.ruangan}
                       onChange={(val) =>
                         setNewBarang({ ...newBarang, ruangan: val })
@@ -2582,9 +2210,10 @@ export default function SemuaInventarisView({
                         label: r,
                         value: r,
                       }))}
-                      placeholder="Pilih atau cari ruangan..."
-                      searchPlaceholder="Cari nama ruangan..."
-                      allowCustom={true}
+                      placeholder="Pilih atau ketik ruangan..."
+                      allowCustom
+                      customLabel={(t) => `Gunakan ruangan baru "${t}"`}
+                      searchPlaceholder="Cari atau ketik ruangan baru..."
                     />
                   </div>
 
@@ -2592,7 +2221,7 @@ export default function SemuaInventarisView({
                     <label className="block font-semibold text-slate-700 mb-1.5 text-xs">
                       Pemegang / Pemakai Barang
                     </label>
-                    <SearchableDropdown
+                    <FormSelect searchable clearValue="-"
                       value={newBarang.pemegang}
                       onChange={(val) =>
                         setNewBarang({ ...newBarang, pemegang: val })
@@ -2639,10 +2268,10 @@ export default function SemuaInventarisView({
                     <label className="block font-semibold text-slate-700 mb-1.5 text-xs">
                       Kondisi Barang
                     </label>
-                    <CustomSelect
+                    <FormSelect
                       value={newBarang.kondisi}
                       onChange={(val) =>
-                        setNewBarang({ ...newBarang, kondisi: val as any })
+                        setNewBarang({ ...newBarang, kondisi: val as typeof newBarang.kondisi })
                       }
                       options={[
                         { label: "Baik", value: "Baik" },
@@ -2926,7 +2555,7 @@ export default function SemuaInventarisView({
                     <label className="block font-semibold text-slate-700 mb-1.5 text-xs">
                       Pemegang / Driver
                     </label>
-                    <SearchableDropdown
+                    <FormSelect searchable clearValue="-"
                       value={newKendaraan.pemegang}
                       onChange={(val) =>
                         setNewKendaraan({ ...newKendaraan, pemegang: val })
@@ -3020,10 +2649,10 @@ export default function SemuaInventarisView({
                     <label className="block font-semibold text-slate-700 mb-1.5 text-xs">
                       Kondisi Kendaraan
                     </label>
-                    <CustomSelect
+                    <FormSelect
                       value={newKendaraan.kondisi}
                       onChange={(val) =>
-                        setNewKendaraan({ ...newKendaraan, kondisi: val as any })
+                        setNewKendaraan({ ...newKendaraan, kondisi: val as typeof newKendaraan.kondisi })
                       }
                       options={[
                         { label: "Baik", value: "Baik" },
